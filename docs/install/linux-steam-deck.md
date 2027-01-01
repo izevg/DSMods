@@ -5,7 +5,7 @@ Steam runs the game through Proton, so it uses the Windows version of BepInEx.
 1. On Steam Deck, open the power menu and choose **Switch to Desktop**. If the game is open, close it.
 2. In your Steam Library, right-click Doujin Shop Simulator and choose **Manage**, then **Browse local files**. This opens the folder with `DoujinShopSimulator.exe` in it.
 3. Download `BepInEx_win_x64_5.4.23.6.zip` and extract its contents into that folder. Check that `winhttp.dll` sits next to `DoujinShopSimulator.exe`. [BepInEx 5.4.23.6 release](https://github.com/BepInEx/BepInEx/releases/tag/v5.4.23.6)
-4. Download `DojinshiShop-AllInOne-v0.1.0.zip` from the mod's release files and extract it into the same game folder. Merge the two `BepInEx` folders if asked.
+4. Download `DojinshiShop-AllInOne-v*.zip`, where `*` is the release version. Extract it into the same game folder and merge the two `BepInEx` folders if asked. [Latest release](https://github.com/izevg/DSMods/releases/latest)
 5. In Steam, open the game's **Properties**, select **General**, and paste this line into **Launch Options**.
 
    ```text

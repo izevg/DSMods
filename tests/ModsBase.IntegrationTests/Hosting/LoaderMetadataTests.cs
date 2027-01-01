@@ -19,21 +19,21 @@ public sealed class LoaderMetadataTests
         "ModsBasePlugin",
         BaseGuid,
         "DojinshiShop ModsBase",
-        "0.1.0"
+        "ModsBaseVersion"
     )]
     [InlineData(
         AssemblyDependencyTests.ZeroDayPlugin,
         "ZeroDayPlugin",
         "com.dojinshishop.zeroday",
         "DojinshiShop ZeroDay",
-        "0.1.0"
+        "ZeroDayVersion"
     )]
     public void LoaderDiscoversOnePluginWithTheDeclaredPackageIdentity(
         string assemblyName,
         string entry,
         string pluginGuid,
         string display,
-        string version
+        string versionProperty
     )
     {
         using var assembly = AssemblyDefinition.ReadAssembly(
@@ -44,7 +44,8 @@ public sealed class LoaderMetadataTests
 
         Assert.Equal(entry, plugin.Name);
         Assert.True(plugin.IsPublic && !plugin.IsAbstract);
-        Assert.Equal(version, DeclaredVersion(assemblyName));
+        string version = DeclaredVersion(versionProperty);
+        Assert.Equal(new Version(version + ".0"), assembly.Name.Version);
         Assert.Equal(
             [pluginGuid, display, version],
             AttributeArguments(plugin, "BepInEx.BepInPlugin")
@@ -61,7 +62,10 @@ public sealed class LoaderMetadataTests
 
         TypeDefinition plugin = Assert.Single(assembly.MainModule.Types, IsEntry);
 
-        Assert.Equal([BaseGuid, "0.1.0"], AttributeArguments(plugin, "BepInEx.BepInDependency"));
+        Assert.Equal(
+            [BaseGuid, DeclaredVersion("ZeroDayMinModsBaseVersion")],
+            AttributeArguments(plugin, "BepInEx.BepInDependency")
+        );
     }
 
     [Theory]
@@ -91,19 +95,12 @@ public sealed class LoaderMetadataTests
         Assert.Equal(expected, accepted);
     }
 
-    private static string DeclaredVersion(string assemblyName)
+    private static string DeclaredVersion(string property)
     {
         var props = XElement.Load(
             Path.Combine(AssemblyDependencyTests.RepositoryRoot, "build", "version.props")
         );
-        string key = string.Equals(
-            assemblyName,
-            AssemblyDependencyTests.BaseRuntime,
-            StringComparison.Ordinal
-        )
-            ? "ModsBaseVersion"
-            : "ZeroDayVersion";
-        return props.Descendants(key).Single().Value;
+        return props.Descendants(property).Single().Value;
     }
 
     private static bool IsEntry(TypeDefinition type) =>

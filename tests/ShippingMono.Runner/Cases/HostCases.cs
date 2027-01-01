@@ -13,6 +13,9 @@ internal static class HostCases
 {
     private static PatchAdmission s_admission;
     private const string Guid = "shipping.runner.mod";
+    private static readonly Version SdkVersion = typeof(ModsBaseHost).Assembly.GetName().Version;
+    private static readonly string MinSdk = SdkVersion.ToString(3);
+    private static readonly string MaxSdk = VersionAfterSdk(1);
     private static readonly MethodInfo Target = AccessTools.DeclaredMethod(
         typeof(HostCases),
         nameof(Body)
@@ -28,22 +31,23 @@ internal static class HostCases
             }
         );
         Program.Require(
-            !ModsBaseHost.TryConnect(Guid, "0.1.0", "0.2.0", out _, out _),
+            !ModsBaseHost.TryConnect(Guid, MinSdk, MaxSdk, out _, out _),
             "an unpublished Base refuses connections"
         );
         using ModsBaseHost host = Publish(log);
         if (string.Equals(name, "host-incompatible-sdk", StringComparison.Ordinal))
         {
+            string upperBound = VersionAfterSdk(2);
             Program.Require(
-                !ModsBaseHost.TryConnect(Guid, "0.2.0", "0.3.0", out _, out string reason)
-                    && reason.Contains("[0.2.0, 0.3.0)"),
+                !ModsBaseHost.TryConnect(Guid, MaxSdk, upperBound, out _, out string reason)
+                    && reason.Contains($"[{MaxSdk}, {upperBound})"),
                 "incompatible SDK rejected"
             );
             return;
         }
 
         Program.Require(
-            ModsBaseHost.TryConnect(Guid, "0.1.0", "0.2.0", out IModHost mod, out _),
+            ModsBaseHost.TryConnect(Guid, MinSdk, MaxSdk, out IModHost mod, out _),
             "SDK connected"
         );
         using (mod)
@@ -68,6 +72,13 @@ internal static class HostCases
         }
     }
 
+    private static string VersionAfterSdk(int patchIncrement) =>
+        new Version(
+            SdkVersion.Major,
+            SdkVersion.Minor,
+            SdkVersion.Build + patchIncrement
+        ).ToString();
+
     private static ModsBaseHost Publish(ManualLogSource log) =>
         (ModsBaseHost)
             typeof(ModsBaseHost)
@@ -90,7 +101,7 @@ internal static class HostCases
             "Base-first teardown unpatches and releases once"
         );
         Program.Require(
-            !ModsBaseHost.TryConnect(Guid, "0.1.0", "0.2.0", out _, out _),
+            !ModsBaseHost.TryConnect(Guid, MinSdk, MaxSdk, out _, out _),
             "stopped Base admits no mod"
         );
     }
@@ -178,7 +189,7 @@ internal static class HostCases
         Program.Require(failed, "cleanup failure is reported as MODULE_ROLLBACK_FAILED");
         Program.Require(Body() == 7, "cleanup fault still unpatches the module");
         Program.Require(
-            !ModsBaseHost.TryConnect(notStarted.Id, "0.1.0", "0.2.0", out _, out _),
+            !ModsBaseHost.TryConnect(notStarted.Id, MinSdk, MaxSdk, out _, out _),
             "quarantined Base admits no later mod"
         );
     }
