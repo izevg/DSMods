@@ -33,39 +33,296 @@ internal static partial class RegisterGoods
         internal bool OriginOccupiedWhileDelayed { get; } = originOccupiedWhileDelayed;
     }
 
+    private sealed class ListScratch<T>
+    {
+        private List<T>? _cached;
+
+        internal ListLease<T> Rent()
+        {
+            List<T>? list = _cached;
+            if (list is not null)
+            {
+                _cached = null;
+                list.Clear();
+                return new ListLease<T>(this, list);
+            }
+
+            return new ListLease<T>(this, []);
+        }
+
+        internal void Return(List<T> list)
+        {
+            list.Clear();
+            _cached ??= list;
+        }
+    }
+
+    [StructLayout(LayoutKind.Auto)]
+    private readonly struct ListLease<T>(ListScratch<T> pool, List<T> value) : IDisposable
+    {
+        internal List<T> Value { get; } = value;
+
+        public void Dispose() => pool.Return(Value);
+    }
+
+    private sealed class SetScratch<T>
+    {
+        private HashSet<T>? _cached;
+
+        internal SetLease<T> Rent()
+        {
+            HashSet<T>? set = _cached;
+            if (set is not null)
+            {
+                _cached = null;
+                set.Clear();
+                return new SetLease<T>(this, set);
+            }
+
+            return new SetLease<T>(this, []);
+        }
+
+        internal void Return(HashSet<T> set)
+        {
+            set.Clear();
+            _cached ??= set;
+        }
+    }
+
+    [StructLayout(LayoutKind.Auto)]
+    private readonly struct SetLease<T>(SetScratch<T> pool, HashSet<T> value) : IDisposable
+    {
+        internal HashSet<T> Value { get; } = value;
+
+        public void Dispose() => pool.Return(Value);
+    }
+
     private sealed class RegisterState(BaggingZonePacker packer)
     {
+        private readonly SetScratch<int> _seenLines = new();
+        private readonly ListScratch<CounterUnderpassMove> _underpassFrame = new();
+        private readonly ListScratch<CounterItem> _activeItems = new();
+        private readonly ListScratch<(CounterItem Item, CounterPlacement Slot)> _settleCandidates =
+            new();
+        private readonly ListScratch<CounterItem> _pendingItems = new();
+        private readonly ListScratch<CounterItemSpec> _specs = new();
+        private readonly ListScratch<CounterItemSpec> _keptSpecs = new();
+        private readonly ListScratch<CounterPlacement> _keptPlacements = new();
+        private readonly ListScratch<CounterPlacement> _obstacles = new();
+        private readonly ListScratch<CounterPlacement> _unscanned = new();
+        private readonly ListScratch<CounterPlacement> _scanned = new();
+        private readonly ListScratch<CounterPlacement> _liftedBefore = new();
+        private readonly SetScratch<int> _liftedLines = new();
+        private readonly SetScratch<int> _displacedLines = new();
+        private readonly ListScratch<int> _pruneKeys = new();
+
         internal BaggingZonePacker Packer { get; } = packer;
+        internal BaggingZonePacker ScanPacker { get; } = new(packer.Surface);
         internal CounterSurface Surface => Packer.Surface;
         internal Dictionary<int, CounterPlacement> Unscanned { get; } = [];
         internal Dictionary<int, CounterPlacement> Scanned { get; } = [];
         internal Dictionary<int, CounterPlacement> ScannedAtCounter { get; } = [];
+        internal CounterScanBudget? ScanBudget { get; set; }
+        internal int LastScanEvaluations { get; set; }
+        internal ScanReflowPlan? PreparedScan { get; set; }
+        internal int ScanRevision { get; set; }
+        internal int PackerRevision { get; set; }
         internal CheckoutSession? Session { get; set; }
         internal Dictionary<int, CounterItem> ItemsByLine { get; } = [];
         internal Dictionary<int, CheckoutLine> LinesByIndex { get; } = [];
-        internal HashSet<int> SeenLines { get; } = [];
         internal Dictionary<int, CheckoutPose> OriginalPoses { get; } = [];
         internal Dictionary<int, CounterProductGeometry> GeometryByLine { get; } = [];
         internal Dictionary<int, ActiveMotion> ActiveMotions { get; } = [];
         internal HashSet<CounterMovePath> ActivePaths { get; } = [];
         internal HashSet<int> BagOverflow { get; } = [];
         internal HashSet<CounterUnderpassMove> ActiveUnderpasses { get; } = [];
-        internal List<CounterUnderpassMove> UnderpassFrameScratch { get; } = [];
         internal int LastUnderpassFrame { get; set; } = -1;
-        internal List<CounterItem> ActiveItemsScratch { get; } = [];
-        internal List<(CounterItem Item, CounterPlacement Slot)> SettleCandidates { get; } = [];
-        internal List<CounterItem> PendingItemsScratch { get; } = [];
-        internal List<CounterItemSpec> SpecsScratch { get; } = [];
-        internal List<CounterItemSpec> KeptSpecsScratch { get; } = [];
-        internal List<CounterPlacement> KeptPlacementsScratch { get; } = [];
-        internal List<CounterPlacement> ObstaclesScratch { get; } = [];
-        internal List<CounterPlacement> UnscannedScratch { get; } = [];
-        internal List<CounterPlacement> ScannedScratch { get; } = [];
-        internal List<CounterPlacement> LiftedBeforeScratch { get; } = [];
-        internal HashSet<int> LiftedLinesScratch { get; } = [];
-        internal HashSet<int> DisplacedLinesScratch { get; } = [];
-        internal List<int> PruneKeysScratch { get; } = [];
+
+        internal SetLease<int> RentSeenLines() => _seenLines.Rent();
+
+        internal ListLease<CounterUnderpassMove> RentUnderpassFrame() => _underpassFrame.Rent();
+
+        internal ListLease<CounterItem> RentActiveItems() => _activeItems.Rent();
+
+        internal ListLease<(CounterItem Item, CounterPlacement Slot)> RentSettleCandidates() =>
+            _settleCandidates.Rent();
+
+        internal ListLease<CounterItem> RentPendingItems() => _pendingItems.Rent();
+
+        internal ListLease<CounterItemSpec> RentSpecs() => _specs.Rent();
+
+        internal ListLease<CounterItemSpec> RentKeptSpecs() => _keptSpecs.Rent();
+
+        internal ListLease<CounterPlacement> RentKeptPlacements() => _keptPlacements.Rent();
+
+        internal ListLease<CounterPlacement> RentObstacles() => _obstacles.Rent();
+
+        internal ListLease<CounterPlacement> RentUnscanned() => _unscanned.Rent();
+
+        internal ListLease<CounterPlacement> RentScanned() => _scanned.Rent();
+
+        internal ListLease<CounterPlacement> RentLiftedBefore() => _liftedBefore.Rent();
+
+        internal SetLease<int> RentLiftedLines() => _liftedLines.Rent();
+
+        internal SetLease<int> RentDisplacedLines() => _displacedLines.Rent();
+
+        internal ListLease<int> RentPruneKeys() => _pruneKeys.Rent();
     }
+
+    private static bool IsStateOwned(Register register, RegisterState state) =>
+        States.TryGetValue(register, out RegisterState current) && ReferenceEquals(state, current);
+
+    private static int CommitPackerSnapshot(RegisterState state, BaggingPackerSnapshot snapshot)
+    {
+        state.Packer.RestoreSnapshot(snapshot);
+        return ++state.PackerRevision;
+    }
+
+    private static void ReconcileMoveAfterGo(
+        Register register,
+        RegisterState state,
+        CounterItem item,
+        CounterMove? move,
+        (Vector3 Position, Quaternion Rotation) targetPose,
+        (Vector3 Position, Quaternion Rotation) origin,
+        int revision
+    )
+    {
+        if (
+            IsStateOwned(register, state)
+            && (state.ScanRevision == revision || IsMoveCurrentForItem(item, move, targetPose))
+        )
+        {
+            TrackMotion(state, item, move, origin);
+            return;
+        }
+
+        if (
+            move != null
+            && move.enabled
+            && move.to.Equals(targetPose.Position)
+            && move.r1.Equals(targetPose.Rotation)
+            && (
+                !item.restPos.Equals(targetPose.Position)
+                || !item.restRot.Equals(targetPose.Rotation)
+            )
+        )
+        {
+            RestoreSupersededMove(register, state, item, move);
+        }
+    }
+
+    private static void RestoreSupersededMove(
+        Register register,
+        RegisterState state,
+        CounterItem item,
+        CounterMove move
+    )
+    {
+        if (!IsStateOwned(register, state))
+        {
+            move.enabled = false;
+            CounterMoveAdapter.ClearDelayedLaunch(move);
+            return;
+        }
+
+        if (
+            item.gameObject.TryGetComponent(out CounterUnderpassMove track)
+            && state.ActiveUnderpasses.Contains(track)
+            && track.enabled
+        )
+        {
+            move.enabled = false;
+            CounterMoveAdapter.ClearDelayedLaunch(move);
+            track.ResyncLegacyAfterSupersededGo();
+            return;
+        }
+
+        if (
+            state.OriginalPoses.TryGetValue(item.line, out CheckoutPose pose)
+            && ReferenceEquals(pose.Motion.Move, move)
+            && RestoreTrackedCounterMove(state, item, pose, move)
+        )
+        {
+            return;
+        }
+
+        move.enabled = false;
+        CounterMoveAdapter.ClearDelayedLaunch(move);
+    }
+
+    private static bool RestoreTrackedCounterMove(
+        RegisterState state,
+        CounterItem item,
+        CheckoutPose pose,
+        CounterMove move
+    )
+    {
+        if (!state.ActiveMotions.ContainsKey(item.line))
+        {
+            return false;
+        }
+
+        bool hasPath =
+            item.gameObject.TryGetComponent(out CounterMovePath path)
+            && state.ActivePaths.Contains(path)
+            && path.enabled;
+        bool matchesRest =
+            pose.Motion.Target.Equals(item.restPos) && pose.Motion.Rotation.Equals(item.restRot);
+        if (!hasPath && !matchesRest)
+        {
+            return false;
+        }
+
+        move.to = pose.Motion.Target;
+        move.r1 = pose.Motion.Rotation;
+        move.dur = pose.Motion.Duration;
+        move.delay = pose.MotionDelay;
+        move.lift = pose.Motion.Lift;
+        move.t = 0f;
+        move.started = false;
+        move.enabled = true;
+        if (hasPath)
+        {
+            path.ResyncFirstMove(move);
+        }
+
+        TrackMotion(state, item, move, pose.WrittenActual);
+        return true;
+    }
+
+    private static bool IsMoveCurrentForItem(
+        CounterItem item,
+        CounterMove? move,
+        (Vector3 Position, Quaternion Rotation) targetPose
+    ) =>
+        item.restPos.Equals(targetPose.Position)
+        && item.restRot.Equals(targetPose.Rotation)
+        && (
+            move == null
+            || (
+                ReferenceEquals(item.gameObject.GetComponent<CounterMove>(), move)
+                && move.to.Equals(targetPose.Position)
+                && move.r1.Equals(targetPose.Rotation)
+            )
+        );
+
+    internal sealed class ScanValidation
+    {
+        internal object? State { get; set; }
+        internal Dictionary<int, ScanPose> Poses { get; } = [];
+    }
+
+    [StructLayout(LayoutKind.Auto)]
+    internal readonly record struct ScanPose(
+        (Vector3 Position, Quaternion Rotation) Actual,
+        (Vector3 Position, Quaternion Rotation) Rest,
+        MotionIdentity Motion
+    );
+
+    private static ScanPose ObserveScanPose(CounterItem item) =>
+        new(ActualPose(item.transform), (item.restPos, item.restRot), CaptureMotion(item));
 
     private sealed class CheckoutPose(
         (Vector3 Position, Quaternion Rotation) rest,
@@ -77,6 +334,7 @@ internal static partial class RegisterGoods
         internal (Vector3 Position, Quaternion Rotation) Written { get; set; } = rest;
         internal (Vector3 Position, Quaternion Rotation) WrittenActual { get; set; } = actual;
         internal MotionIdentity Motion { get; set; }
+        internal float MotionDelay { get; set; }
     }
 
     internal static bool HasLayoutMotion(Register register, CounterItem item) =>
@@ -111,7 +369,7 @@ internal static partial class RegisterGoods
             || !ReferenceEquals(state.Session, session)
             || !state.ItemsByLine.TryGetValue(item.line, out CounterItem owner)
             || !ReferenceEquals(item, owner)
-            || !CheckBasketStillOwned(register, state)
+            || !ValidateScan(register, state, item)
         )
         {
             return;
@@ -157,6 +415,7 @@ internal static partial class RegisterGoods
     {
         if (register is not null && States.TryGetValue(register, out RegisterState state))
         {
+            CounterGoodsLayoutModule.InvalidateScanValidation();
             RestoreBasket(register, state);
             CancelTrackedPaths(register);
             States.Remove(register);
@@ -305,6 +564,7 @@ internal static partial class RegisterGoods
         {
             pose.WrittenActual = origin;
             pose.Motion = Identify(move);
+            pose.MotionDelay = move != null ? move.delay : 0f;
             if (move != null && move.enabled)
             {
                 CounterMoveAdapter.TrackDelayedLaunch(move, item.register, pose.WrittenActual);
@@ -339,21 +599,15 @@ internal static partial class RegisterGoods
         // One Unity callback advances every participant together. A scan or probe between
         // component callbacks must see the same frame of motion for all tracks.
         state.LastUnderpassFrame = frame;
-        List<CounterUnderpassMove> tracks = state.UnderpassFrameScratch;
+        using var tracksLease = state.RentUnderpassFrame();
+        List<CounterUnderpassMove> tracks = tracksLease.Value;
         tracks.AddRange(state.ActiveUnderpasses);
-        try
+        foreach (CounterUnderpassMove motion in tracks)
         {
-            foreach (CounterUnderpassMove motion in tracks)
+            if (motion != null && motion.enabled)
             {
-                if (motion != null && motion.enabled)
-                {
-                    motion.AdvanceTrack(dt);
-                }
+                motion.AdvanceTrack(dt);
             }
-        }
-        finally
-        {
-            tracks.Clear();
         }
 
         return true;
@@ -420,41 +674,137 @@ internal static partial class RegisterGoods
             || string.Equals(data.id, session.Lines[item.line].productId, StringComparison.Ordinal);
     }
 
-    private static bool CheckBasketStillOwned(Register register, RegisterState state)
+    private static bool ValidateScan(Register register, RegisterState state, CounterItem item)
+    {
+        ScanValidation? validation = CounterGoodsLayoutModule.ValidationFor(register, item);
+        if (!CheckBasketIdentity(register, state))
+        {
+            return false;
+        }
+
+        if (
+            validation is not null
+            && ReferenceEquals(validation.State, state)
+            && ScanPosesMatch(register, item, validation)
+        )
+        {
+            return true;
+        }
+
+        if (!CheckBasketGeometry(register, state))
+        {
+            return false;
+        }
+
+        if (validation is not null)
+        {
+            validation.State = state;
+            validation.Poses.Clear();
+            foreach (CounterItem member in register.items)
+            {
+                validation.Poses[member.line] = ObserveScanPose(member);
+            }
+        }
+
+        return true;
+    }
+
+    private static bool ScanPosesMatch(
+        Register register,
+        CounterItem scanned,
+        ScanValidation validation
+    )
+    {
+        foreach (CounterItem item in register.items)
+        {
+            if (!validation.Poses.TryGetValue(item.line, out ScanPose expected))
+            {
+                return false;
+            }
+
+            ScanPose observed = ObserveScanPose(item);
+            if (
+                expected.Actual != observed.Actual
+                || expected.Rest != observed.Rest
+                || (!ReferenceEquals(item, scanned) && !expected.Motion.Matches(observed.Motion))
+            )
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool CheckBasketStillOwned(Register register, RegisterState state) =>
+        CheckBasketIdentity(register, state) && CheckBasketGeometry(register, state);
+
+    private static bool CheckBasketIdentity(Register register, RegisterState state)
     {
         CheckoutSession session = register.Session;
-        CounterSurface? scene = CounterSceneReader.Read(register);
         if (
-            !ReferenceEquals(session, state.Session)
+            session is null
+            || !ReferenceEquals(session, state.Session)
             || register.items.Count != state.ItemsByLine.Count
             || session.Lines.Count != state.LinesByIndex.Count
-            || scene is null
-            || scene.SupportBounds != state.Surface.SupportBounds
-            || scene.GoodsAnchor != state.Surface.GoodsAnchor
-            || scene.BaggingAnchor != state.Surface.BaggingAnchor
-            || !scene.Obstacles.SequenceEqual(state.Surface.Obstacles)
         )
         {
             return false;
         }
 
-        state.SeenLines.Clear();
+        using var seenLease = state.RentSeenLines();
+        HashSet<int> seenLines = seenLease.Value;
         foreach (CounterItem item in register.items)
         {
             if (
                 !IsBasketLine(register, item, session)
-                || !state.SeenLines.Add(item.line)
-                || !ReferenceEquals(session.Lines[item.line], state.LinesByIndex[item.line])
+                || !seenLines.Add(item.line)
+                || !state.LinesByIndex.TryGetValue(item.line, out CheckoutLine line)
+                || !ReferenceEquals(session.Lines[item.line], line)
                 || !state.ItemsByLine.TryGetValue(item.line, out CounterItem owner)
                 || !ReferenceEquals(item, owner)
                 || !state.GeometryByLine.TryGetValue(item.line, out CounterProductGeometry old)
                 || !ReferenceEquals(old.Owner, item.product)
-                || !(
-                    session.Lines[item.line].scanned
-                    && state.BagOverflow.Contains(item.line)
-                    && !item.product.gameObject.activeInHierarchy
-                ) && !CounterProductGeometry.Read(item).SameGeometry(old)
             )
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool CheckBasketGeometry(Register register, RegisterState state)
+    {
+        CounterSurface? scene = CounterSceneReader.Read(register);
+        if (
+            scene is null
+            || (
+                !ReferenceEquals(scene, state.Surface)
+                && (
+                    scene.SupportBounds != state.Surface.SupportBounds
+                    || scene.GoodsAnchor != state.Surface.GoodsAnchor
+                    || scene.BaggingAnchor != state.Surface.BaggingAnchor
+                    || !scene.Obstacles.SequenceEqual(state.Surface.Obstacles)
+                )
+            )
+        )
+        {
+            return false;
+        }
+
+        foreach (CounterItem item in register.items)
+        {
+            if (
+                state.LinesByIndex[item.line].scanned
+                && state.BagOverflow.Contains(item.line)
+                && !item.product.gameObject.activeInHierarchy
+            )
+            {
+                continue;
+            }
+
+            if (!CounterProductGeometry.Read(item).SameGeometry(state.GeometryByLine[item.line]))
             {
                 return false;
             }
@@ -465,15 +815,15 @@ internal static partial class RegisterGoods
 
     private static CounterProductGeometry GetGeometry(RegisterState state, CounterItem item)
     {
-        CounterProductGeometry fresh = CounterProductGeometry.Read(item);
         if (
             state.GeometryByLine.TryGetValue(item.line, out CounterProductGeometry cached)
-            && fresh.SameGeometry(cached)
+            && ReferenceEquals(cached.Owner, item.product)
         )
         {
             return cached;
         }
 
+        CounterProductGeometry fresh = CounterProductGeometry.Read(item);
         state.GeometryByLine[item.line] = fresh;
         state.ItemsByLine[item.line] = item;
         return fresh;

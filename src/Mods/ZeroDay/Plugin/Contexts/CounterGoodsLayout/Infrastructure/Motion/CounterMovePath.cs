@@ -16,6 +16,8 @@ internal sealed class CounterMovePath : MonoBehaviour
     internal float SecondDuration => _secondDuration;
     internal CounterMove? FirstMove => _first.Move;
 
+    internal void ResyncFirstMove(CounterMove move) => _first = CounterMoveAdapter.Identify(move);
+
     internal static CounterMovePath Go(
         GameObject go,
         (Vector3 Position, Quaternion Rotation) waypoint,

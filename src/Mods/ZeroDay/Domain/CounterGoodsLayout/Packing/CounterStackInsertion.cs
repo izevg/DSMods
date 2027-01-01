@@ -18,19 +18,20 @@ internal sealed partial class CounterPackingSurface
     internal bool TryInsertUnder(
         CounterItemSpec item,
         out CounterPlacement placement,
-        out IReadOnlyList<CounterPlacement> lifted
+        out IReadOnlyList<CounterPlacement> lifted,
+        CounterScanBudget? shared = null
     )
     {
         placement = default;
         lifted = [];
-        if (!IsFlat(item.Kind) || !item.HasPhysicalDimensions)
+        if (!IsFlat(item.Kind) || !item.HasPhysicalDimensions || shared?.Exhausted == true)
         {
             return false;
         }
 
         CollectInsertionCandidates(item);
-        int budget = MaxInsertionChecks;
-        for (int i = 0; i < _insertCandidates.Count && budget-- > 0; i++)
+        var budget = new CounterSearchBudget(MaxInsertionChecks, shared);
+        for (int i = 0; i < _insertCandidates.Count && budget.TryConsume(); i++)
         {
             Slot candidate = _insertCandidates[i];
             if (TryLiftOver(candidate, out lifted))

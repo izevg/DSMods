@@ -62,6 +62,21 @@ public sealed class StockPumpIntegrationTests
         Assert.False(blockedAgainOnOverspentPump);
     }
 
+    [Fact]
+    public void SettlingAnOrdinaryBatchDoesNotReopenTheCurrentFrameBudget()
+    {
+        using var game = new StockBudgetFixture();
+        game.Configure(false, false, true, priorMs: 3d, pumpMs: 7d);
+        var batch = new StockBatcher.Batch { built = true };
+
+        StockRebuildPatch.BatchSettled(batch, true);
+
+        Assert.Equal(10d, StockBatcher.budgetUsed);
+        Assert.False(game.Afford(6d, false));
+        game.Configure(false, false, true, priorMs: 0d, pumpMs: 0d);
+        Assert.True(game.Afford(6d, false));
+    }
+
     private static void RecordOneFinish()
     {
         StockBatcher.buildsThisFrame = 1;

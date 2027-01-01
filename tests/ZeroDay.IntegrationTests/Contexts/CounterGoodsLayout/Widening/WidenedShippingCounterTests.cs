@@ -247,6 +247,147 @@ public sealed class WidenedShippingCounterTests(ITestOutputHelper output)
         return frame + 121 + scans.Length;
     }
 
+    [Fact]
+    public void ScanBudgetExhaustionDoesNotStrandReserveItemsUnderCounter()
+    {
+        using var handoff = new ShippingScanHandoff();
+        using var checkout = CreateMeasuredCheckout("KGDKFF", RegisterLayout.CounterView);
+        checkout.Begin();
+        int frame = -120;
+        const string scenario = "KGDKFF/204/120 CounterView";
+        checkout.AssertMotionFrame(frame, scenario);
+        AdvanceInvariantFrames(checkout, ref frame, 120, scenario);
+
+        foreach (int line in new[] { 2, 0, 4 })
+        {
+            Assert.True(checkout.IsSelectable(line), $"{scenario}: line {line} at frame {frame}.");
+            checkout.ScanWithBaggingHandoff(line, handoff);
+            int evals = checkout.LastScanEvaluations;
+            output.WriteLine($"Scan {line}: {evals} evaluations");
+            Assert.InRange(evals, 1, 16384);
+            checkout.AssertMotionFrame(frame, scenario);
+            AdvanceInvariantFrames(checkout, ref frame, 120, scenario);
+        }
+
+        Assert.True(checkout.IsSelectable(1), $"Line 1 stranded: {checkout.DumpPoses()}");
+        Assert.True(checkout.IsSelectable(3), $"Line 3 stranded: {checkout.DumpPoses()}");
+        Assert.True(checkout.IsSelectable(5), $"Line 5 stranded: {checkout.DumpPoses()}");
+        Assert.Equal(6, checkout.VisibleCount);
+        checkout.AssertSupportedRest(6);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReentrantNestedScanDuringSecondGoOnFmmPreservesSlotAndPlacesLineTwo(bool afterGo)
+    {
+        using var handoff = new ShippingScanHandoff();
+        using var checkout = CreateMeasuredCheckout("FMM", RegisterLayout.CounterView);
+        checkout.Begin();
+        checkout.Settle();
+
+        int goCount = 0;
+        bool nestedRan = false;
+        if (afterGo)
+        {
+            checkout.OnAfterMoveGo(_ =>
+            {
+                if (++goCount == 2 && !nestedRan)
+                {
+                    nestedRan = true;
+                    checkout.ScanWithBaggingHandoff(1, handoff);
+                }
+            });
+        }
+        else
+        {
+            checkout.OnMoveGo(_ =>
+            {
+                if (++goCount == 2 && !nestedRan)
+                {
+                    nestedRan = true;
+                    checkout.ScanWithBaggingHandoff(1, handoff);
+                }
+
+                return true;
+            });
+        }
+
+        checkout.ScanWithBaggingHandoff(0, handoff);
+        checkout.OnMoveGo(null);
+        checkout.OnAfterMoveGo(null);
+        Assert.True(nestedRan);
+        checkout.Settle();
+        checkout.AssertSupportedRest(3);
+
+        Assert.True(checkout.IsSelectable(2), $"Line 2 not selectable: {checkout.DumpPoses()}");
+        Vector3 line2Before = checkout.RestPosition(2);
+        checkout.ScanWithBaggingHandoff(2, handoff);
+        checkout.Settle();
+        Assert.Equal(3, checkout.ScannedCount);
+        checkout.AssertSupportedRest(3);
+        Assert.True(
+            Vector3.Distance(checkout.RestPosition(2), line2Before) > 0.01f,
+            $"Line 2 stayed stranded at counter: {checkout.DumpPoses()}"
+        );
+    }
+
+    [Theory]
+    [InlineData(2, false)]
+    [InlineData(3, false)]
+    [InlineData(2, true)]
+    [InlineData(3, true)]
+    public void ReentrantNestedScanOnMmmDoesNotModifySettleCandidatesDuringEnumeration(
+        int triggerGo,
+        bool afterGo
+    )
+    {
+        using var handoff = new ShippingScanHandoff();
+        using var checkout = CreateMeasuredCheckout("MMM", RegisterLayout.CounterView);
+        checkout.Begin();
+        checkout.Settle();
+
+        int goCount = 0;
+        bool nestedRan = false;
+        if (afterGo)
+        {
+            checkout.OnAfterMoveGo(_ =>
+            {
+                if (++goCount == triggerGo && !nestedRan)
+                {
+                    nestedRan = true;
+                    checkout.ScanWithBaggingHandoff(1, handoff);
+                }
+            });
+        }
+        else
+        {
+            checkout.OnMoveGo(_ =>
+            {
+                if (++goCount == triggerGo && !nestedRan)
+                {
+                    nestedRan = true;
+                    checkout.ScanWithBaggingHandoff(1, handoff);
+                }
+
+                return true;
+            });
+        }
+
+        checkout.ScanWithBaggingHandoff(0, handoff);
+        checkout.OnMoveGo(null);
+        checkout.OnAfterMoveGo(null);
+        Assert.True(nestedRan);
+        checkout.Settle();
+        checkout.AssertSupportedRest(3);
+
+        Assert.True(checkout.IsSelectable(2), $"Line 2 not selectable: {checkout.DumpPoses()}");
+        checkout.ScanWithBaggingHandoff(2, handoff);
+        checkout.Settle();
+        Assert.Equal(3, checkout.ScannedCount);
+        checkout.AssertSupportedRest(3);
+    }
+
     private static Checkout CreateMeasuredCheckout(string basket, RegisterLayout layout)
     {
         CounterItemSpec[] measured = WidenedShippingCounter.MixedBasket();
@@ -626,6 +767,7 @@ public sealed class WidenedShippingCounterTests(ITestOutputHelper output)
 
         internal CounterSurface Surface { get; }
         internal bool OwnsLayout => CounterRuntimeHarness.HasRegisterState(_register);
+        internal int LastScanEvaluations => CounterRuntimeHarness.LastScanEvaluations(_register);
         internal int VisibleCount => _items.Count(IsVisible);
         internal int ScannedCount => _lines.Count(static line => line.scanned);
 
@@ -652,6 +794,12 @@ public sealed class WidenedShippingCounterTests(ITestOutputHelper output)
             float deltaTime = 1f / 60f,
             Action? afterFirstUnderpass = null
         ) => _harness.StepFrame(deltaTime, afterFirstUnderpass);
+
+        internal void OnMoveGo(Predicate<CounterRuntimeHarness.MoveGoCall>? callback) =>
+            _harness.AllowMove = callback;
+
+        internal void OnAfterMoveGo(Action<CounterRuntimeHarness.MoveGoCall>? callback) =>
+            _harness.AfterMoveGo = callback;
 
         internal void Scan(int line) =>
             SimulateShippingScan(_register, _lines, _objects[line], _items[line]);

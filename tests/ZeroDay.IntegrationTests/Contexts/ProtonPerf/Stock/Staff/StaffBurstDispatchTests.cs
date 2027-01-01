@@ -64,6 +64,29 @@ public sealed class StaffBurstDispatchTests
         Assert.Equal(new[] { Foreign }, Harmony.GetPatchInfo(target).Owners);
     }
 
+    [Fact]
+    public void OnlyAnExecutedSettleEndsTheStaffBurst()
+    {
+        using var directory = new TemporaryDirectory();
+        using var scene = new CounterRuntimeHarness { Frame = 60 };
+        using var state = new TeardownScope();
+        PrepareSettings(directory, state);
+        var (batch, staff, _, _) = CreateSlot(state, scene);
+        var wait = CounterRuntimeHarness.GetCompiled<Func<StockBatcher.Batch, bool>>(
+            typeof(StockRebuildPatch),
+            "ShouldWaitWithOriginals",
+            [typeof(StockBatcher.Batch)]
+        );
+        StockRebuildPatch.RecordStaffPlacement(staff, batch.slot, now: 1d);
+
+        StockRebuildPatch.BatchSettled(batch, false);
+        Assert.True(wait(batch));
+        StockRebuildPatch.BatchSettled(batch, true);
+
+        Assert.False(wait(batch));
+        Assert.Equal(2, batch.members.Count);
+    }
+
     private static void PrepareSettings(TemporaryDirectory directory, TeardownScope state)
     {
         var config = new ConfigFile(Path.Combine(directory.Path, "burst.cfg"), false);

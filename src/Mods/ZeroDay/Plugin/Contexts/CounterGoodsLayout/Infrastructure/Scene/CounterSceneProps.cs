@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using DojinshiShop.ModsBase.Runtime.Resources.Buffers;
 using DojinshiShop.ZeroDay.Domain.CounterGoodsLayout;
 using Hshop;
@@ -23,11 +24,26 @@ internal static partial class CounterSceneReader
 
     private static readonly List<CounterPropObstacle> ObstacleListScratch = new(32);
 
+    [StructLayout(LayoutKind.Auto)]
+    private readonly record struct PropInput(
+        Bounds Bounds,
+        Matrix4x4 Matrix,
+        bool WorldSpace,
+        Mesh? Mesh
+    );
+
+    private sealed class PropProjection
+    {
+        internal PropInput Input;
+        internal (Vector3 Origin, Vector3 Right, Vector3 Clerk) Basis;
+        internal CounterBox3D Box;
+        internal int Observation;
+    }
+
     private static void CollectObstaclesRecursive(
+        SurfaceCache cache,
+        SurfaceInputs inputs,
         Transform root,
-        Vector3 origin,
-        Vector3 right,
-        Vector3 clerk,
         CounterZoneBounds expandedTabletop,
         bool includeRoot
     )
@@ -45,7 +61,7 @@ internal static partial class CounterSceneReader
             if (current == root ? includeRoot : !IsSurfacePart(current.name))
             {
                 string label = ResolvePropLabel(current, root);
-                CollectTransformComponents(current, label, origin, right, clerk, expandedTabletop);
+                CollectTransformComponents(cache, inputs, current, label, expandedTabletop);
             }
 
             for (int i = current.childCount - 1; i >= 0; i--)
@@ -72,36 +88,10 @@ internal static partial class CounterSceneReader
     }
 
     private static void CollectTransformComponents(
+        SurfaceCache cache,
+        SurfaceInputs inputs,
         Transform current,
         string label,
-        Vector3 origin,
-        Vector3 right,
-        Vector3 clerk,
-        CounterZoneBounds expandedTabletop
-    )
-    {
-        CollectTransformRenderers(current, label, origin, right, clerk, expandedTabletop);
-        ColliderScratch.Clear();
-        current.GetComponents(ColliderScratch);
-        for (int i = 0; i < ColliderScratch.Count; i++)
-        {
-            Collider collider = ColliderScratch[i];
-            if (collider == null || !collider.enabled || collider.isTrigger)
-            {
-                continue;
-            }
-
-            CounterBox3D box = ProjectColliderBounds(collider, origin, right, clerk);
-            TryRecordObstacle(current, label, box, expandedTabletop);
-        }
-    }
-
-    private static void CollectTransformRenderers(
-        Transform current,
-        string label,
-        Vector3 origin,
-        Vector3 right,
-        Vector3 clerk,
         CounterZoneBounds expandedTabletop
     )
     {
@@ -118,13 +108,13 @@ internal static partial class CounterSceneReader
                     && renderer is MeshRenderer or SkinnedMeshRenderer
                 )
                 {
-                    CounterBox3D box = ProjectLocalBounds(
+                    var input = new PropInput(
                         renderer.localBounds,
-                        renderer.transform.localToWorldMatrix,
-                        origin,
-                        right,
-                        clerk
+                        current.localToWorldMatrix,
+                        false,
+                        null
                     );
+                    CounterBox3D box = ProjectProp(cache, inputs, renderer, input);
                     TryRecordObstacle(current, label, box, expandedTabletop);
                 }
             }
@@ -133,6 +123,73 @@ internal static partial class CounterSceneReader
         {
             RendererBufferPool.ReturnList(renderers);
         }
+
+        ColliderScratch.Clear();
+        current.GetComponents(ColliderScratch);
+        for (int i = 0; i < ColliderScratch.Count; i++)
+        {
+            Collider collider = ColliderScratch[i];
+            if (collider == null || !collider.enabled || collider.isTrigger)
+            {
+                continue;
+            }
+
+            PropInput input = collider switch
+            {
+                BoxCollider box => new(
+                    new Bounds(box.center, box.size),
+                    current.localToWorldMatrix,
+                    false,
+                    null
+                ),
+                MeshCollider mesh when mesh.sharedMesh is { } shape && shape != null => new(
+                    shape.bounds,
+                    current.localToWorldMatrix,
+                    false,
+                    shape
+                ),
+                _ => new(collider.bounds, default, true, null),
+            };
+            CounterBox3D projected = ProjectProp(cache, inputs, collider, input);
+            TryRecordObstacle(current, label, projected, expandedTabletop);
+        }
+    }
+
+    private static CounterBox3D ProjectProp(
+        SurfaceCache cache,
+        SurfaceInputs inputs,
+        Component part,
+        PropInput input
+    )
+    {
+        var basis = (inputs.Origin, inputs.Right, inputs.Clerk);
+        if (!cache.Projections.TryGetValue(part, out PropProjection projection))
+        {
+            projection = new PropProjection();
+            cache.Projections.Add(part, projection);
+        }
+
+        if (
+            projection.Observation == 0
+            || !input.Equals(projection.Input)
+            || !basis.Equals(projection.Basis)
+        )
+        {
+            projection.Input = input;
+            projection.Basis = basis;
+            projection.Box = input.WorldSpace
+                ? ProjectWorldBounds(input.Bounds, inputs.Origin, inputs.Right, inputs.Clerk)
+                : ProjectLocalBounds(
+                    input.Bounds,
+                    input.Matrix,
+                    inputs.Origin,
+                    inputs.Right,
+                    inputs.Clerk
+                );
+        }
+
+        projection.Observation = cache.Observation;
+        return projection.Box;
     }
 
     private static void TryRecordObstacle(

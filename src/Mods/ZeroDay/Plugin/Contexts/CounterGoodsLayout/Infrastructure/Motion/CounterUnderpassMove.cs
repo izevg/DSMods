@@ -203,6 +203,9 @@ internal sealed class CounterUnderpassMove : MonoBehaviour
 
     internal bool OwnsActiveTrack => enabled && _hasCurrent && StillOwnsMotion();
 
+    internal void ResyncLegacyAfterSupersededGo() =>
+        _legacy = CounterMoveAdapter.CaptureMove(gameObject);
+
     internal bool TryFinishOwnedTrack()
     {
         if (!OwnsActiveTrack)

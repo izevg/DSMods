@@ -66,6 +66,28 @@ public sealed class TickDispatchTests
         Assert.Empty(remaining);
     }
 
+    [Fact]
+    public void ShippingSettleLeavesAnOrdinaryBatchForTheNativeScheduler()
+    {
+        MethodInfo settle = AccessTools.DeclaredMethod(
+            typeof(StockBatcher.Batch),
+            nameof(StockBatcher.Batch.Settle)
+        );
+        using var compiled = new ManagedPatchCompilation(settle);
+        using PatchLease? local = IntersectionJourney.InstallLocal(new ProtonPerfModule(), settle);
+        Assert.NotNull(local);
+        var batch = new StockBatcher.Batch { stale = true, built = true };
+        var wait = AccessTools
+            .DeclaredMethod(typeof(StockRebuildPatch), "ShouldWaitWithOriginals")
+            .CreateDelegate<Func<StockBatcher.Batch, bool>>();
+
+        compiled.GetWrapper<Action<StockBatcher.Batch>>()(batch);
+        Assert.False(batch.stale);
+        batch.stale = true;
+
+        Assert.False(wait(batch));
+    }
+
     private static readonly List<StockBatcher.Batch> Removed = [];
     private static int s_frame;
     private static double s_pumpMs;

@@ -27,6 +27,15 @@ internal static class StockBatchRevision
         internal LocalKeyword[] Keywords { get; } = shader.keywordSpace.keywords;
     }
 
+    private sealed class MeshIdentity : IEqualityComparer<Mesh>
+    {
+        internal static readonly MeshIdentity Instance = new();
+
+        public bool Equals(Mesh? x, Mesh? y) => ReferenceEquals(x, y);
+
+        public int GetHashCode(Mesh obj) => RuntimeHelpers.GetHashCode(obj);
+    }
+
     private sealed class Scratch
     {
         internal readonly List<Renderer> Renderers = new(MaxRenderers);
@@ -35,6 +44,7 @@ internal static class StockBatchRevision
         internal readonly List<Vector4> Attributes = new();
         internal readonly List<Color32> Colors = new();
         internal readonly List<int> Indices = new();
+        internal readonly Dictionary<Mesh, int> MeshHashes = new(MeshIdentity.Instance);
     }
 
     internal static int? Read(StockBatcher.Batch batch)
@@ -58,7 +68,8 @@ internal static class StockBatchRevision
         AddIdentity(ref hash, batch.root);
         hash.Add(batch.slot.width);
         hash.Add(batch.slot.transform.localToWorldMatrix);
-        Scratch scratch = s_scratch ??= new Scratch();
+        Scratch scratch = s_scratch ?? new Scratch();
+        s_scratch = null;
         try
         {
             return HashMembers(batch, scratch, ref hash) && HashParts(batch, scratch, ref hash)
@@ -69,12 +80,13 @@ internal static class StockBatchRevision
         {
             scratch.Renderers.Clear();
             scratch.Materials.Clear();
+            scratch.MeshHashes.Clear();
             if (
-                scratch.Renderers.Capacity > MaxRenderers
-                || scratch.Materials.Capacity > MaxRenderers
+                scratch.Renderers.Capacity <= MaxRenderers
+                && scratch.Materials.Capacity <= MaxRenderers
             )
             {
-                s_scratch = null;
+                s_scratch = scratch;
             }
         }
     }
@@ -208,6 +220,25 @@ internal static class StockBatchRevision
 
     private static bool HashMesh(Mesh mesh, Scratch scratch, ref HashCode hash)
     {
+        if (!scratch.MeshHashes.TryGetValue(mesh, out int signature))
+        {
+            var content = new HashCode();
+            if (!HashMeshContent(mesh, scratch, ref content))
+            {
+                return false;
+            }
+
+            signature = content.ToHashCode();
+            scratch.MeshHashes.Add(mesh, signature);
+        }
+
+        AddIdentity(ref hash, mesh);
+        hash.Add(signature);
+        return true;
+    }
+
+    private static bool HashMeshContent(Mesh mesh, Scratch scratch, ref HashCode hash)
+    {
         if (
             !mesh.isReadable
             || mesh.vertexCount is 0 or > MaxVertices
@@ -217,21 +248,40 @@ internal static class StockBatchRevision
             return false;
         }
 
-        AddIdentity(ref hash, mesh);
         hash.Add(mesh.bounds);
         hash.Add(mesh.subMeshCount);
+        if (!HashAttribute(mesh, VertexAttribute.Position, ref hash))
+        {
+            return false;
+        }
+
         mesh.GetVertices(scratch.Vertices);
         HashValues(scratch.Vertices, ref hash);
-        mesh.GetNormals(scratch.Vertices);
-        HashValues(scratch.Vertices, ref hash);
-        mesh.GetTangents(scratch.Attributes);
-        HashValues(scratch.Attributes, ref hash);
-        mesh.GetColors(scratch.Colors);
-        HashValues(scratch.Colors, ref hash);
+        if (HashAttribute(mesh, VertexAttribute.Normal, ref hash))
+        {
+            mesh.GetNormals(scratch.Vertices);
+            HashValues(scratch.Vertices, ref hash);
+        }
+
+        if (HashAttribute(mesh, VertexAttribute.Tangent, ref hash))
+        {
+            mesh.GetTangents(scratch.Attributes);
+            HashValues(scratch.Attributes, ref hash);
+        }
+
+        if (HashAttribute(mesh, VertexAttribute.Color, ref hash))
+        {
+            mesh.GetColors(scratch.Colors);
+            HashValues(scratch.Colors, ref hash);
+        }
+
         for (int channel = 0; channel < 8; channel++)
         {
-            mesh.GetUVs(channel, scratch.Attributes);
-            HashValues(scratch.Attributes, ref hash);
+            if (HashAttribute(mesh, VertexAttribute.TexCoord0 + channel, ref hash))
+            {
+                mesh.GetUVs(channel, scratch.Attributes);
+                HashValues(scratch.Attributes, ref hash);
+            }
         }
 
         for (int submesh = 0; submesh < mesh.subMeshCount; submesh++)
@@ -247,6 +297,19 @@ internal static class StockBatchRevision
         }
 
         return true;
+    }
+
+    private static bool HashAttribute(Mesh mesh, VertexAttribute attribute, ref HashCode hash)
+    {
+        bool present = mesh.HasVertexAttribute(attribute);
+        hash.Add(present);
+        if (present)
+        {
+            hash.Add(mesh.GetVertexAttributeFormat(attribute));
+            hash.Add(mesh.GetVertexAttributeDimension(attribute));
+        }
+
+        return present;
     }
 
     private static void HashValues<T>(List<T> values, ref HashCode hash)

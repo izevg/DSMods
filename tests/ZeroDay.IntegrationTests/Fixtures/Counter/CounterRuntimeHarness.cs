@@ -131,6 +131,8 @@ internal sealed class CounterRuntimeHarness : UnitySceneFixture
 
     internal Predicate<MoveGoCall>? AllowMove { get; set; }
 
+    internal Action<MoveGoCall>? AfterMoveGo { get; set; }
+
     internal Vector3 RegisterOrigin { get; set; } = Vector3.zero;
 
     internal Vector3 RegisterRight { get; set; } = Vector3.right;
@@ -381,6 +383,25 @@ internal sealed class CounterRuntimeHarness : UnitySceneFixture
         MethodInfo tryGet = statesTable.GetType().GetMethod("TryGetValue")!;
         object?[] args = [register, null];
         return (bool)tryGet.Invoke(statesTable, args)!;
+    }
+
+    internal static int LastScanEvaluations(Register register)
+    {
+        FieldInfo statesField =
+            typeof(RegisterGoods).GetField("States", BindingFlags.Static | BindingFlags.NonPublic)
+            ?? throw new MissingFieldException(typeof(RegisterGoods).FullName, "States");
+        object statesTable = statesField.GetValue(null)!;
+        MethodInfo tryGet = statesTable.GetType().GetMethod("TryGetValue")!;
+        object?[] args = [register, null];
+        if (!(bool)tryGet.Invoke(statesTable, args)! || args[1] is not { } stateObj)
+        {
+            return 0;
+        }
+
+        PropertyInfo prop = stateObj
+            .GetType()
+            .GetProperty("LastScanEvaluations", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        return (int)prop.GetValue(stateObj)!;
     }
 
     internal static int TrackedPathCount(Register register)
@@ -902,6 +923,8 @@ internal sealed class CounterRuntimeHarness : UnitySceneFixture
         {
             CounterMovePatches.AfterGo(move, __runOriginal: true);
         }
+
+        Current.AfterMoveGo?.Invoke(call);
         return move;
     }
 }

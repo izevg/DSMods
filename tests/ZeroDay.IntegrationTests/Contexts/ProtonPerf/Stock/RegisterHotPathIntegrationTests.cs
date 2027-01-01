@@ -395,6 +395,34 @@ public sealed class RegisterHotPathIntegrationTests
         Assert.Equal(0L, allocated);
     }
 
+    [Fact]
+    public void NextItemObservesTheNextMatchingLineAfterEachCommittedScan()
+    {
+        CounterItem first = Item(0, 1f);
+        CounterItem second = Item(1, 1f);
+        var firstLine = new CheckoutLine { productId = "same" };
+        var secondLine = new CheckoutLine { productId = "same" };
+        RegisterMode mode = Checkout([first, second], [firstLine, secondLine]);
+        MethodInfo target = AccessTools.DeclaredPropertyGetter(
+            typeof(RegisterMode),
+            nameof(RegisterMode.NextItem)
+        );
+        using var compiled = new ManagedPatchCompilation(target);
+        using var local = IntersectionJourney.InstallLocal(
+            new ProtonPerfModule(),
+            target,
+            NextPredicate()
+        );
+        var next = compiled.GetWrapper<Func<RegisterMode, CounterItem?>>();
+
+        Assert.Same(first, next(mode));
+        firstLine.scanned = true;
+        Assert.Same(second, next(mode));
+        secondLine.scanned = true;
+
+        Assert.Null(next(mode));
+    }
+
     private static RegisterMode Checkout(List<CounterItem> items, List<CheckoutLine> lines)
     {
         var mode = FakeUnityObject.CreateLive<RegisterMode>();
