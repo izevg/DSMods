@@ -1,10 +1,13 @@
 using System;
 using System.Collections.Generic;
-using DojinshiShop.ModsBase.Runtime.Resources.Buffers;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using DojinshiShop.ZeroDay.Domain.CounterGoodsLayout;
 using Hshop;
 using Hshop.Game;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 using static DojinshiShop.ZeroDay.Contexts.CounterGoodsLayout.CounterBoundsProjection;
 
 namespace DojinshiShop.ZeroDay.Contexts.CounterGoodsLayout;
@@ -15,6 +18,62 @@ internal static partial class CounterSceneReader
 
     private const float TabletopExpandMargin = 0.06f;
 
+    private static readonly ConditionalWeakTable<Register, SurfaceCache> Surfaces = new();
+
+    [StructLayout(LayoutKind.Auto)]
+    private readonly record struct SurfaceInputs(
+        Transform Unit,
+        Station? Mat,
+        Transform? ExternalStand,
+        Vector3 Origin,
+        Vector3 Right,
+        Vector3 Clerk,
+        RegisterLayout Layout,
+        (float X, float Y) Goods,
+        (float X, float Y) Bagging
+    );
+
+    private sealed class SurfaceCache
+    {
+        internal int SceneHandle;
+        internal SurfaceInputs Inputs;
+        internal CounterSurface? Surface;
+        internal readonly Dictionary<Mesh, FlatTopSample> Meshes = [];
+        internal readonly Dictionary<Component, PropProjection> Projections = [];
+        internal readonly List<Component> Obsolete = [];
+        internal int Observation;
+    }
+
+    private sealed class FlatTopSample
+    {
+        internal List<Vector3> Vertices = [];
+        internal List<Vector3> Normals = [];
+        internal Matrix4x4 LocalToWorld;
+        internal (Vector3 Origin, Vector3 Right, Vector3 Clerk) Basis;
+        internal CounterZoneBounds? Bounds;
+        internal int Observation;
+    }
+
+    private static List<Vector3> s_vertices = [];
+    private static List<Vector3> s_normals = [];
+
+    internal static void ClearCache()
+    {
+        Surfaces.Clear();
+        s_vertices = [];
+        s_normals = [];
+        WalkStack.Clear();
+        ColliderScratch.Clear();
+        MergedObstacles.Clear();
+        ObstacleListScratch.Clear();
+    }
+
+    internal static void OnSceneUnloaded(Scene _)
+    {
+        ClearCache();
+        CounterProductGeometry.ClearCache();
+    }
+
     internal static CounterSurface? Read(Register register)
     {
         if (register.mat == null || register.mat.transform.parent == null)
@@ -22,35 +81,48 @@ internal static partial class CounterSceneReader
             return null;
         }
 
-        return MeasureUnit(register, register.mat.transform.parent);
+        Transform unit = register.mat.transform.parent;
+        int scene = unit.gameObject.scene.handle;
+        if (
+            Surfaces.TryGetValue(register, out SurfaceCache surface)
+            && surface.SceneHandle != scene
+        )
+        {
+            Surfaces.Remove(register);
+        }
+
+        Surfaces.GetOrCreateValue(register).SceneHandle = scene;
+        return MeasureUnit(register, unit);
     }
 
     private static CounterSurface? MeasureUnit(Register register, Transform unit)
     {
-        Vector3 origin = register.OnCounter(0f, 0f, 0f);
-        Vector3 right = register.Right;
-        Vector3 clerk = register.ToClerk;
-        if (MeasureTabletopSupport(unit, origin, right, clerk) is not { } support)
+        SurfaceInputs inputs = ReadSurfaceInputs(register, unit);
+        SurfaceCache cache = Surfaces.GetOrCreateValue(register);
+        cache.Observation++;
+        CounterZoneBounds? support = MeasureTabletopSupport(cache, inputs);
+        if (support is not { } bounds)
         {
+            cache.Surface = null;
+            PruneSceneCache(cache);
             return null;
         }
 
         CounterZoneBounds expanded = new(
-            support.MinX - TabletopExpandMargin,
-            support.MaxX + TabletopExpandMargin,
-            support.MinY - TabletopExpandMargin,
-            support.MaxY + TabletopExpandMargin
+            bounds.MinX - TabletopExpandMargin,
+            bounds.MaxX + TabletopExpandMargin,
+            bounds.MinY - TabletopExpandMargin,
+            bounds.MaxY + TabletopExpandMargin
         );
 
         MergedObstacles.Clear();
-        CollectObstaclesRecursive(unit, origin, right, clerk, expanded, includeRoot: false);
-        if (register.BagStand != null && !register.BagStand.transform.IsChildOf(unit))
+        CollectObstaclesRecursive(cache, inputs, unit, expanded, includeRoot: false);
+        if (inputs.ExternalStand != null)
         {
             CollectObstaclesRecursive(
-                register.BagStand.transform,
-                origin,
-                right,
-                clerk,
+                cache,
+                inputs,
+                inputs.ExternalStand,
                 expanded,
                 includeRoot: true
             );
@@ -62,29 +134,88 @@ internal static partial class CounterSceneReader
             ObstacleListScratch.Add(pair.Value);
         }
 
-        RegisterLayout layout = RegisterLayout.Current ?? RegisterLayout.CounterView;
-        return new CounterSurface(
-            support,
+        PruneSceneCache(cache);
+        if (
+            inputs.Equals(cache.Inputs)
+            && cache.Surface is { } cached
+            && bounds == cached.SupportBounds
+            && ObstacleListScratch.SequenceEqual(cached.Obstacles)
+        )
+        {
+            return cached;
+        }
+
+        cache.Inputs = inputs;
+        cache.Surface = new CounterSurface(
+            bounds,
             ObstacleListScratch,
             CounterSurface.DefaultLateralClearanceMeters,
             CounterSurface.DefaultVerticalClearanceMeters,
-            goodsAnchor: (layout.goods.x, layout.goods.y),
-            baggingAnchor: (layout.bagging.x, layout.bagging.y),
+            goodsAnchor: inputs.Goods,
+            baggingAnchor: inputs.Bagging,
             useSoftAnchors: true
+        );
+        return cache.Surface;
+    }
+
+    private static SurfaceInputs ReadSurfaceInputs(Register register, Transform unit)
+    {
+        Transform? externalStand =
+            register.BagStand != null && !register.BagStand.transform.IsChildOf(unit)
+                ? register.BagStand.transform
+                : null;
+        RegisterLayout layout = RegisterLayout.Current ?? RegisterLayout.CounterView;
+        return new SurfaceInputs(
+            unit,
+            register.mat,
+            externalStand,
+            register.OnCounter(0f, 0f, 0f),
+            register.Right,
+            register.ToClerk,
+            layout,
+            (layout.goods.x, layout.goods.y),
+            (layout.bagging.x, layout.bagging.y)
         );
     }
 
+    private static void PruneSceneCache(SurfaceCache cache)
+    {
+        List<Component> obsolete = cache.Obsolete;
+        foreach (var pair in cache.Projections)
+        {
+            if (pair.Value.Observation != cache.Observation)
+            {
+                obsolete.Add(pair.Key);
+            }
+        }
+
+        foreach (Component component in obsolete)
+        {
+            cache.Projections.Remove(component);
+        }
+
+        obsolete.Clear();
+        // Only a few meshes can compete with the tabletop. Clear the retired samples
+        // as a group so removed props do not retain meshes for the rest of the scene.
+        foreach (FlatTopSample sample in cache.Meshes.Values)
+        {
+            if (sample.Observation != cache.Observation)
+            {
+                cache.Meshes.Clear();
+                break;
+            }
+        }
+    }
+
     private static CounterZoneBounds? MeasureTabletopSupport(
-        Transform unit,
-        Vector3 origin,
-        Vector3 right,
-        Vector3 clerk
+        SurfaceCache cache,
+        SurfaceInputs inputs
     )
     {
         CounterZoneBounds? support = null;
         float largest = 0f;
         WalkStack.Clear();
-        WalkStack.Push(unit);
+        WalkStack.Push(inputs.Unit);
         while (WalkStack.Count > 0)
         {
             Transform candidate = WalkStack.Pop();
@@ -93,7 +224,7 @@ internal static partial class CounterSceneReader
                 continue;
             }
 
-            if (TrySupport(candidate, origin, right, clerk, largest) is { } top)
+            if (TrySupport(cache, inputs, candidate, largest) is { } top)
             {
                 float area = (top.MaxX - top.MinX) * (top.MaxY - top.MinY);
                 if (
@@ -119,10 +250,9 @@ internal static partial class CounterSceneReader
     }
 
     private static CounterZoneBounds? TrySupport(
+        SurfaceCache cache,
+        SurfaceInputs inputs,
         Transform body,
-        Vector3 origin,
-        Vector3 right,
-        Vector3 clerk,
         float largest
     )
     {
@@ -131,17 +261,25 @@ internal static partial class CounterSceneReader
         if (mesh != null)
         {
             Matrix4x4 localToWorld = body.localToWorldMatrix;
-            outer = ProjectLocalBounds(mesh.bounds, localToWorld, origin, right, clerk);
+            outer = ProjectLocalBounds(
+                mesh.bounds,
+                localToWorld,
+                inputs.Origin,
+                inputs.Right,
+                inputs.Clerk
+            );
             if (
                 mesh.isReadable
                 && MayContainTabletop(outer, largest)
-                && TryMeasureReadableFlatTop(mesh, localToWorld, origin, right, clerk, out var flat)
+                && MeasureMeshTop(cache, inputs, mesh, localToWorld) is { } flat
             )
             {
                 return InsetBounds(flat, CounterSurface.DefaultEdgeInsetMeters);
             }
         }
-        else if (!TryMeasureBodyOuterBox(body, origin, right, clerk, out outer))
+        else if (
+            !TryMeasureBodyOuterBox(body, inputs.Origin, inputs.Right, inputs.Clerk, out outer)
+        )
         {
             return null;
         }
@@ -157,6 +295,93 @@ internal static partial class CounterSceneReader
         }
 
         return null;
+    }
+
+    private static CounterZoneBounds? MeasureMeshTop(
+        SurfaceCache cache,
+        SurfaceInputs inputs,
+        Mesh mesh,
+        Matrix4x4 localToWorld
+    )
+    {
+        if (!cache.Meshes.TryGetValue(mesh, out FlatTopSample sample))
+        {
+            sample = new FlatTopSample();
+            cache.Meshes.Add(mesh, sample);
+        }
+
+        var basis = (inputs.Origin, inputs.Right, inputs.Clerk);
+        if (
+            sample.Observation == cache.Observation
+            && basis.Equals(sample.Basis)
+            && localToWorld.Equals(sample.LocalToWorld)
+        )
+        {
+            return sample.Bounds;
+        }
+
+        bool sameData = RefreshMeshSample(cache, mesh, sample);
+        bool sameProjection =
+            basis.Equals(sample.Basis) && localToWorld.Equals(sample.LocalToWorld);
+        if (sameData && sameProjection)
+        {
+            return sample.Bounds;
+        }
+
+        sample.LocalToWorld = localToWorld;
+        sample.Basis = basis;
+        sample.Bounds = TryMeasureReadableFlatTop(
+            sample.Vertices,
+            sample.Normals,
+            localToWorld,
+            inputs.Origin,
+            inputs.Right,
+            inputs.Clerk,
+            out CounterZoneBounds bounds
+        )
+            ? bounds
+            : null;
+        return sample.Bounds;
+    }
+
+    private static bool RefreshMeshSample(SurfaceCache cache, Mesh mesh, FlatTopSample sample)
+    {
+        if (sample.Observation == cache.Observation)
+        {
+            return true;
+        }
+
+        // Readable Unity meshes expose no general edit counter. Check complete
+        // untracked mesh data once per observation without allocating arrays.
+        mesh.GetVertices(s_vertices);
+        mesh.GetNormals(s_normals);
+        sample.Observation = cache.Observation;
+        if (SameVectors(s_vertices, sample.Vertices) && SameVectors(s_normals, sample.Normals))
+        {
+            return true;
+        }
+
+        (sample.Vertices, s_vertices) = (s_vertices, sample.Vertices);
+        (sample.Normals, s_normals) = (s_normals, sample.Normals);
+        return false;
+    }
+
+    private static bool SameVectors(List<Vector3> current, List<Vector3> previous)
+    {
+        if (current.Count != previous.Count)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < current.Count; i++)
+        {
+            if (!current[i].Equals(previous[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static bool MayContainTabletop(CounterBox3D outer, float largest)
@@ -178,7 +403,8 @@ internal static partial class CounterSceneReader
     }
 
     private static bool TryMeasureReadableFlatTop(
-        Mesh mesh,
+        List<Vector3> vertices,
+        List<Vector3> normals,
         Matrix4x4 localToWorld,
         Vector3 origin,
         Vector3 right,
@@ -187,9 +413,7 @@ internal static partial class CounterSceneReader
     )
     {
         bounds = default;
-        Vector3[] vertices = mesh.vertices;
-        Vector3[] normals = mesh.normals;
-        if (vertices.Length == 0 || normals.Length != vertices.Length)
+        if (vertices.Count == 0 || normals.Count != vertices.Count)
         {
             return false;
         }
@@ -209,8 +433,8 @@ internal static partial class CounterSceneReader
     }
 
     private static bool TryAccumulateFlatTopBounds(
-        Vector3[] vertices,
-        Vector3[] normals,
+        List<Vector3> vertices,
+        List<Vector3> normals,
         Matrix4x4 ltw,
         Vector3 origin,
         Vector3 right,
@@ -225,7 +449,7 @@ internal static partial class CounterSceneReader
         float maxY = float.NegativeInfinity;
         var heightAxis = new Vector3(ltw.m10, ltw.m11, ltw.m12);
         int count = 0;
-        for (int i = 0; i < vertices.Length; i++)
+        for (int i = 0; i < vertices.Count; i++)
         {
             Vector3 vertex = vertices[i];
             float h = Vector3.Dot(heightAxis, vertex) + ltw.m13 - origin.y;
@@ -253,15 +477,15 @@ internal static partial class CounterSceneReader
     }
 
     private static float FindFlatTopHeight(
-        Vector3[] vertices,
-        Vector3[] normals,
+        List<Vector3> vertices,
+        List<Vector3> normals,
         Matrix4x4 ltw,
         Vector3 origin
     )
     {
         var heightAxis = new Vector3(ltw.m10, ltw.m11, ltw.m12);
         float bestH = float.NegativeInfinity;
-        for (int i = 0; i < vertices.Length; i++)
+        for (int i = 0; i < vertices.Count; i++)
         {
             float h = Vector3.Dot(heightAxis, vertices[i]) + ltw.m13 - origin.y;
             if (

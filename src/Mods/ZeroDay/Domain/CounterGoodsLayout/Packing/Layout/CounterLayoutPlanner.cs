@@ -42,8 +42,31 @@ public static partial class CounterLayoutPlanner
         out CounterLayoutPlanMetrics metrics,
         IReadOnlyList<CounterPlacement>? reservedObstacles = null,
         bool preferGoodsSide = true
+    ) =>
+        PlanUnscanned(
+            items,
+            surface,
+            out metrics,
+            reservedObstacles,
+            preferGoodsSide,
+            shared: null
+        );
+
+    public static IReadOnlyList<CounterPlacement> PlanUnscanned(
+        IReadOnlyList<CounterItemSpec> items,
+        CounterSurface surface,
+        out CounterLayoutPlanMetrics metrics,
+        IReadOnlyList<CounterPlacement>? reservedObstacles,
+        bool preferGoodsSide,
+        CounterScanBudget? shared
     )
     {
+        if (shared?.Exhausted == true)
+        {
+            metrics = new CounterLayoutPlanMetrics(0, BudgetExhausted: true);
+            return [];
+        }
+
         CounterItemSpec[] ordered = OrderPhysicalItems(items, surface.UseSoftAnchors);
         if (ordered.Length == 0)
         {
@@ -53,7 +76,7 @@ public static partial class CounterLayoutPlanner
 
         int totalLimit = surface.UseSoftAnchors ? MaxSoftSearchWorkUnits : MaxLegacySearchWorkUnits;
         int searchLimit = Math.Max(256, totalLimit - GreedyReserveWorkUnits);
-        var budget = new CounterSearchBudget(searchLimit);
+        var budget = new CounterSearchBudget(searchLimit, shared);
         var packing = new CounterPackingSurface(
             surface,
             frontFlats: true,

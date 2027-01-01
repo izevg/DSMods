@@ -454,6 +454,22 @@ public sealed class CounterFrameAccountingTests
         );
     }
 
+    [Fact]
+    public void ConsecutiveMatchingFormatsKeepAllThreeIndividualSaleLines()
+    {
+        MotionSequenceAudit audit = RunSaleSequenceAudit(
+            MainTillSurface(),
+            [ProductFormat.Manga, ProductFormat.Manga, ProductFormat.Manga],
+            scanOrder: [2, 1, 0],
+            rapidCadenceSeconds: 1f / 60f
+        );
+
+        Assert.Equal(3, audit.ScannedLineCount);
+        Assert.Equal(3, audit.ActiveVisibleCount);
+        Assert.Equal(0, audit.ItemCrossings);
+        Assert.Equal(0, audit.PropOverlaps);
+    }
+
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Auto)]
     private readonly record struct MotionSequenceAudit(
         int ScannedLineCount,

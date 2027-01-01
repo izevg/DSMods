@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using DojinshiShop.ModsBase.Runtime.Hosting;
@@ -21,6 +22,30 @@ public sealed class CounterGoodsLayoutModule : IModModule
 
     [ThreadStatic]
     private static ScanTransition? s_scan;
+
+    private static readonly MethodInfo NativeStop = AccessTools.DeclaredMethod(
+        typeof(CounterMove),
+        nameof(CounterMove.Stop)
+    );
+    private static readonly MethodInfo NativeGo = AccessTools.DeclaredMethod(
+        typeof(CounterMove),
+        nameof(CounterMove.Go)
+    );
+    private static readonly MethodInfo NativeScan = AccessTools.DeclaredMethod(
+        typeof(Register),
+        nameof(Register.ScanOne)
+    );
+
+    private const string PatchOwner = "com.dojinshishop.zeroday.countergoodslayout";
+
+    internal static bool HasForeignMoveHooks() =>
+        HasForeignHooks(NativeStop) || HasForeignHooks(NativeGo);
+
+    private static bool HasForeignHooks(MethodInfo target) =>
+        Harmony
+            .GetPatchInfo(target)
+            ?.Owners.Any(owner => !string.Equals(owner, PatchOwner, StringComparison.Ordinal))
+        == true;
 
     private static bool CanPatch => s_suspended == 0 && s_admission?.IsOpen != false;
 
@@ -91,6 +116,12 @@ public sealed class CounterGoodsLayoutModule : IModModule
         scope.Register(static () =>
             SceneManager.sceneUnloaded -= RegisterCounterWidth.OnSceneUnloaded
         );
+        SceneManager.sceneUnloaded += CounterSceneReader.OnSceneUnloaded;
+        scope.Register(static () =>
+            SceneManager.sceneUnloaded -= CounterSceneReader.OnSceneUnloaded
+        );
+        scope.Register(CounterSceneReader.ClearCache);
+        scope.Register(CounterProductGeometry.ClearCache);
         scope.Register(RegisterGoods.Drain);
     }
 
@@ -170,6 +201,8 @@ public sealed class CounterGoodsLayoutModule : IModModule
         internal CounterMoveAdapter.MotionIdentity Motion { get; set; } =
             CounterMoveAdapter.CaptureMotion(item);
         internal bool ForeignMotion { get; set; }
+        internal RegisterGoods.ScanValidation? Validation { get; set; }
+        internal NativeBagMove? DeferredGo { get; set; }
     }
 
     private static void BeforeBegin(
@@ -216,12 +249,47 @@ public sealed class CounterGoodsLayoutModule : IModModule
         return true;
     }
 
+    private sealed record NativeBagMove(
+        GameObject Object,
+        Vector3 Position,
+        Quaternion Rotation,
+        float Time,
+        float Delay,
+        float Lift
+    );
+
+    internal static RegisterGoods.ScanValidation? ValidationFor(Register register, CounterItem item)
+    {
+        if (
+            s_scan is not { } scan
+            || !ReferenceEquals(scan.Register, register)
+            || !ReferenceEquals(scan.Item, item)
+            || !scan.Line.scanned
+            || scan.ForeignMotion
+            || !ReferenceEquals(scan.Session, register.Session)
+        )
+        {
+            return null;
+        }
+
+        return scan.Validation ??= new RegisterGoods.ScanValidation();
+    }
+
+    internal static void InvalidateScanValidation()
+    {
+        if (s_scan is { } scan)
+        {
+            scan.Validation = null;
+        }
+    }
+
     private static void BeforeScan(
         Register __instance,
         CounterItem? it,
         out ScanTransition? __state
     )
     {
+        InvalidateScanValidation();
         CheckoutSession? session = __instance.Session;
         __state =
             CanPatch
@@ -257,9 +325,13 @@ public sealed class CounterGoodsLayoutModule : IModModule
             return __exception;
         }
 
-        s_scan = __state.Previous;
         try
         {
+            if (__exception is not null || HasForeignHooks(NativeScan))
+            {
+                __state.Validation = null;
+            }
+
             ReconcileScan(__instance, it, __runOriginal, __state);
         }
         catch (Exception error)
@@ -270,6 +342,11 @@ public sealed class CounterGoodsLayoutModule : IModModule
             }
 
             __exception.Data["CounterGoodsLayout.ScanRecovery"] = error;
+        }
+        finally
+        {
+            __state.Validation = null;
+            s_scan = __state.Previous;
         }
 
         return __exception;
@@ -302,11 +379,32 @@ public sealed class CounterGoodsLayoutModule : IModModule
             }
 
             RegisterGoods.Scan(register, item);
+            if (
+                !RegisterGoods.OwnsGoods(register)
+                && ReferenceEquals(scan.Session, register.Session)
+                && ReferenceEquals(item.product, scan.Product)
+                && CounterMoveAdapter.CaptureMotion(item).Matches(scan.Motion)
+                && scan.DeferredGo is { } deferred
+            )
+            {
+                scan.DeferredGo = null;
+                CounterMove.Go(
+                    deferred.Object,
+                    deferred.Position,
+                    deferred.Rotation,
+                    deferred.Time,
+                    deferred.Delay,
+                    deferred.Lift
+                );
+            }
         }
     }
 
-    private static void BeforeClear(Register __instance, out CheckoutSession? __state) =>
+    private static void BeforeClear(Register __instance, out CheckoutSession? __state)
+    {
+        InvalidateScanValidation();
         __state = __instance.Session;
+    }
 
     private static void AfterClear(
         Register __instance,
@@ -357,6 +455,18 @@ public sealed class CounterGoodsLayoutModule : IModModule
                 && body[scanIndex + 1].opcode.FlowControl == FlowControl.Cond_Branch,
             "checkout scan and stop order"
         );
+        for (int i = body.Count - 1; i > goIndex; i--)
+        {
+            if (body[i].operand is MethodInfo callback && callback.Name is "Beep" or "OnAllScanned")
+            {
+                PatchInstructions.InsertBefore(
+                    body,
+                    i,
+                    PatchInstructions.Call(InvalidateScanValidation)
+                );
+            }
+        }
+
         body[goIndex].ReplaceWithCall(GoAtScan);
         body[stopIndex].ReplaceWithCall(StopAtScan);
         PatchInstructions.InsertBefore(
@@ -370,15 +480,17 @@ public sealed class CounterGoodsLayoutModule : IModModule
 
     private static void StopAtScan(GameObject go, Register register, CounterItem item)
     {
-        if (
-            s_scan is { } scan
+        ScanTransition? scan = s_scan;
+        bool matchesScan =
+            scan is not null
             && ReferenceEquals(scan.Register, register)
-            && ReferenceEquals(scan.Item, item)
-        )
+            && ReferenceEquals(scan.Item, item);
+        if (matchesScan)
         {
-            scan.ForeignMotion = !CounterMoveAdapter.CaptureMotion(item).Matches(scan.Motion);
+            scan!.ForeignMotion = !CounterMoveAdapter.CaptureMotion(item).Matches(scan.Motion);
             if (scan.ForeignMotion)
             {
+                InvalidateScanValidation();
                 return;
             }
         }
@@ -390,6 +502,11 @@ public sealed class CounterGoodsLayoutModule : IModModule
         else
         {
             CounterMove.Stop(go);
+        }
+
+        if (matchesScan && HasForeignHooks(NativeStop))
+        {
+            InvalidateScanValidation();
         }
     }
 
@@ -409,6 +526,11 @@ public sealed class CounterGoodsLayoutModule : IModModule
             && ReferenceEquals(active.Item.gameObject, go)
         )
         {
+            if (!active.ForeignMotion)
+            {
+                active.DeferredGo = new NativeBagMove(go, to, rotation, time, delay, lift);
+            }
+
             return null;
         }
 
@@ -416,6 +538,10 @@ public sealed class CounterGoodsLayoutModule : IModModule
         if (scan is not null && ReferenceEquals(scan.Item.gameObject, go))
         {
             scan.Motion = CounterMoveAdapter.CaptureMotion(scan.Item);
+            if (HasForeignHooks(NativeGo))
+            {
+                InvalidateScanValidation();
+            }
         }
 
         return move;

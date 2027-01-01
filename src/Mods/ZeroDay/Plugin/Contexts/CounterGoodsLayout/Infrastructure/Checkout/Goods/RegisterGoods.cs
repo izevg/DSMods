@@ -13,6 +13,10 @@ namespace DojinshiShop.ZeroDay.Contexts.CounterGoodsLayout;
 
 internal static partial class RegisterGoods
 {
+    private const int ScanBudgetLimit = 16384;
+
+    private const int ReflowBudgetReserve = 6144;
+
     internal static void Begin(Register? register)
     {
         if (register?.Session is null || register.items.Count == 0)
@@ -70,38 +74,73 @@ internal static partial class RegisterGoods
             && States.TryGetValue(register, out RegisterState state)
         )
         {
-            if (state.Session is not null && !CheckBasketStillOwned(register, state))
+            if (state.Session is not null && !ValidateScan(register, state, item))
             {
                 Clear(register);
                 return;
             }
 
-            int pendingLargeFlats = CountPendingLargeFlats(register);
-            bool hasStart = state.Unscanned.Remove(item.line, out CounterPlacement plannedStart);
-            float reflowDelay = MoveScanned(
-                register,
-                item,
-                state,
-                pendingLargeFlats,
-                hasStart,
-                plannedStart,
-                out CounterPlacement? placedScanned
-            );
-            if (
-                !States.TryGetValue(register, out RegisterState current)
-                || !ReferenceEquals(state, current)
-            )
+            CounterScanBudget? previousBudget = state.ScanBudget;
+            ScanReflowPlan? previousPlan = state.PreparedScan;
+            var scanBudget = new CounterScanBudget(ScanBudgetLimit);
+            scanBudget.HoldReserve(ReflowBudgetReserve);
+            state.ScanBudget = scanBudget;
+            state.PreparedScan = null;
+            state.ScanRevision++;
+            try
             {
-                return;
+                RunScan(register, item, state);
             }
-            if (NeedsUnscannedReflow(register, state, placedScanned))
+            finally
             {
-                ReflowUnscannedIncremental(register, state, reflowDelay);
+                state.LastScanEvaluations = scanBudget.Evaluations;
+                state.ScanBudget = previousBudget;
+                state.PreparedScan = previousPlan;
             }
-
-            SettleCounterStacks(register, state, reflowDelay);
         }
     }
+
+    private static void RunScan(Register register, CounterItem item, RegisterState state)
+    {
+        int pendingLargeFlats = CountPendingLargeFlats(register);
+        bool hasStart = state.Unscanned.Remove(item.line, out CounterPlacement plannedStart);
+        float reflowDelay = MoveScanned(
+            register,
+            item,
+            state,
+            pendingLargeFlats,
+            hasStart,
+            plannedStart,
+            out CounterPlacement? placedScanned
+        );
+        if (!IsStateOwned(register, state))
+        {
+            return;
+        }
+
+        state.ScanBudget?.ReleaseReserve();
+        if (NeedsUnscannedReflow(register, state, placedScanned))
+        {
+            ReflowUnscannedIncremental(register, state, reflowDelay);
+        }
+
+        if (!IsStateOwned(register, state))
+        {
+            return;
+        }
+
+        SettleCounterStacks(register, state, reflowDelay);
+    }
+
+    private sealed record ScanPlan(
+        BaggingPackerSnapshot Before,
+        BaggingPackerSnapshot Packed,
+        CounterPlacement? StartingSlot,
+        CounterPlacement? Origin,
+        CounterPlacement Target,
+        IReadOnlyList<CounterPlacement> Lifted,
+        RevealClearance? Reveal = null
+    );
 
     private static float MoveScanned(
         Register register,
@@ -113,36 +152,40 @@ internal static partial class RegisterGoods
         out CounterPlacement? placedScanned
     )
     {
-        placedScanned = null;
         CounterProductGeometry geometry = GetGeometry(state, item);
-        bool isFromReserve = !hasStart || IsItemBelowTable(register, item);
-        List<CounterPlacement> externalUnscanned = CollectCounterOccupants(state);
-        BaggingPackerSnapshot snapshot = state.Packer.CaptureSnapshot();
+        CounterPlacement? startingSlot =
+            hasStart && !IsItemBelowTable(register, item) ? plannedStart : null;
+        using var occupantsLease = CollectCounterOccupants(state);
+        List<CounterPlacement> occupants = occupantsLease.Value;
+        BaggingPackerSnapshot before = state.Packer.CaptureSnapshot();
+        state.ScanPacker.RestoreSnapshot(before);
         if (
-            !state.Packer.TryPlace(
+            !state.ScanPacker.TryPlace(
                 geometry.Spec,
-                out CounterPlacement placement,
-                out IReadOnlyList<CounterPlacement> lifted,
+                out var target,
+                out var lifted,
                 pendingLargeFlats,
-                externalUnscanned
+                occupants,
+                state.ScanBudget
             )
         )
         {
-            StowOverflowItem(item, state);
-            return 0f;
+            return HandleUnavailableScan(register, item, state, startingSlot, out placedScanned);
         }
 
-        if (!TryRetainLayout(register, state, placement, lifted, snapshot))
+        if (!CanKeepUnscannedVisible(register, state, target, lifted))
         {
-            return KeepScanAtCounter(
-                register,
-                item,
-                state,
-                hasStart ? plannedStart : null,
-                out placedScanned
-            );
+            return KeepScanAtCounter(register, item, state, startingSlot, out placedScanned);
         }
 
+        var plan = new ScanPlan(
+            before,
+            state.ScanPacker.CaptureSnapshot(),
+            startingSlot,
+            startingSlot is { } start ? geometry.CurrentPlacement(register, item, start) : null,
+            target,
+            lifted
+        );
         if (lifted.Count > 0)
         {
             return ResolveUnderpassOrFallback(
@@ -150,52 +193,39 @@ internal static partial class RegisterGoods
                 item,
                 geometry,
                 state,
-                snapshot,
-                isFromReserve,
-                plannedStart,
-                placement,
-                lifted,
+                plan,
                 pendingLargeFlats,
-                externalUnscanned,
+                occupants,
                 out placedScanned
             );
         }
 
-        return FinalizeNonUnderpassScan(
-            register,
-            item,
-            geometry,
-            state,
-            isFromReserve,
-            plannedStart,
-            placement,
-            snapshot,
-            out placedScanned
-        );
+        return FinalizeNonUnderpassScan(register, item, geometry, state, plan, out placedScanned);
     }
 
-    private static List<CounterPlacement> CollectCounterOccupants(RegisterState state)
-    {
-        List<CounterPlacement> occupants = CollectUnscannedValues(state);
-        occupants.AddRange(state.ScannedAtCounter.Values);
-        return occupants;
-    }
-
-    private static bool TryRetainLayout(
+    private static float HandleUnavailableScan(
         Register register,
+        CounterItem item,
         RegisterState state,
-        CounterPlacement placement,
-        IReadOnlyList<CounterPlacement> lifted,
-        BaggingPackerSnapshot snapshot
+        CounterPlacement? startingSlot,
+        out CounterPlacement? placedScanned
     )
     {
-        if (CanKeepUnscannedVisible(register, state, placement, lifted))
+        if (state.ScanBudget?.Exhausted == true)
         {
-            return true;
+            return KeepScanAtCounter(register, item, state, startingSlot, out placedScanned);
         }
 
-        state.Packer.RestoreSnapshot(snapshot);
-        return false;
+        StowOverflowItem(item, state);
+        placedScanned = null;
+        return 0f;
+    }
+
+    private static ListLease<CounterPlacement> CollectCounterOccupants(RegisterState state)
+    {
+        ListLease<CounterPlacement> lease = CollectUnscannedValues(state);
+        lease.Value.AddRange(state.ScannedAtCounter.Values);
+        return lease;
     }
 
     private static bool CanKeepUnscannedVisible(
@@ -232,20 +262,58 @@ internal static partial class RegisterGoods
             return true;
         }
 
-        List<CounterPlacement> destinations = ScanDestinations(state, placement, lifted);
-        if (CanFitIncrementalReflow(register, state, destinations))
+        List<CounterPlacement> destinations = ReflowDestinations(state, placement, lifted);
+        if (
+            CanFitIncrementalReflow(
+                register,
+                state,
+                destinations,
+                out bool visibleFit,
+                out ScanReflowPlan? prepared
+            ) || visibleFit
+        )
         {
+            state.PreparedScan = prepared;
             return true;
         }
 
+        return TryPrepareFullReflow(state, destinations, prepared);
+    }
+
+    private static bool TryPrepareFullReflow(
+        RegisterState state,
+        IReadOnlyList<CounterPlacement> destinations,
+        ScanReflowPlan? incremental
+    )
+    {
         var specs = new List<CounterItemSpec>(state.Unscanned.Count);
         foreach (int line in state.Unscanned.Keys)
         {
             specs.Add(state.GeometryByLine[line].Spec);
         }
 
-        return CounterLayoutPlanner.PlanUnscanned(specs, state.Surface, destinations).Count
-            == specs.Count;
+        IReadOnlyList<CounterPlacement> full = CounterLayoutPlanner.PlanUnscanned(
+            specs,
+            state.Surface,
+            out _,
+            destinations,
+            preferGoodsSide: true,
+            state.ScanBudget
+        );
+        if (full.Count != specs.Count)
+        {
+            return false;
+        }
+
+        if (incremental is not null)
+        {
+            state.PreparedScan = incremental with
+            {
+                Full = new FullReflowPlan(specs.ToArray(), full),
+            };
+        }
+
+        return true;
     }
 
     private static bool CanRevealFromReserve(
@@ -256,21 +324,12 @@ internal static partial class RegisterGoods
     )
     {
         List<CounterPlacement> destinations = ScanDestinations(state, placement, lifted);
-        var candidate = new CounterItemSpec[1];
-        foreach (CounterItemSpec item in reserved)
-        {
-            candidate[0] = item;
-            if (
-                CounterLayoutPlanner
-                    .PlanIncrementalUnscanned([], [], candidate, state.Surface, destinations)
-                    .Count == 0
-            )
-            {
-                return false;
-            }
-        }
-
-        return true;
+        return CounterLayoutPlanner.CanRevealIndividually(
+            reserved,
+            state.Surface,
+            destinations,
+            state.ScanBudget
+        );
     }
 
     private static List<CounterItemSpec> CollectReserveSpecs(RegisterState state)
@@ -288,6 +347,32 @@ internal static partial class RegisterGoods
         }
 
         return reserved;
+    }
+
+    private static List<CounterPlacement> ReflowDestinations(
+        RegisterState state,
+        CounterPlacement incoming,
+        IReadOnlyList<CounterPlacement> lifted
+    )
+    {
+        var destinations = new List<CounterPlacement>(state.Scanned.Count + 1);
+        foreach (CounterPlacement current in state.Scanned.Values)
+        {
+            CounterPlacement replacement = current;
+            foreach (CounterPlacement lift in lifted)
+            {
+                if (lift.LineIndex == current.LineIndex)
+                {
+                    replacement = lift;
+                    break;
+                }
+            }
+
+            destinations.Add(replacement);
+        }
+
+        destinations.Add(incoming);
+        return destinations;
     }
 
     private static List<CounterPlacement> ScanDestinations(
@@ -321,6 +406,24 @@ internal static partial class RegisterGoods
     )
     {
         placed = null;
+        if (state.ScanBudget?.Exhausted == true)
+        {
+            if (onCounter is { } safe && TryKeepCurrentScan(register, item, state, safe))
+            {
+                placed = safe;
+            }
+            else if (onCounter is null && IsItemBelowTable(register, item))
+            {
+                StowOverflowItem(item, state);
+            }
+            else
+            {
+                Clear(register);
+            }
+
+            return 0f;
+        }
+
         if (onCounter is not { } start || CollectReserveSpecs(state).Count > 0)
         {
             StowOverflowItem(item, state);
@@ -358,89 +461,205 @@ internal static partial class RegisterGoods
         return 0f;
     }
 
+    private static bool TryKeepCurrentScan(
+        Register register,
+        CounterItem item,
+        RegisterState state,
+        CounterPlacement slot
+    )
+    {
+        CounterProductGeometry geometry = GetGeometry(state, item);
+        var rest = geometry.WorldPose(register, slot);
+        bool ownsPathToSlot =
+            HasLayoutMotion(state, item) && (item.restPos, item.restRot).Equals(rest);
+        if (!ownsPathToSlot && !IsAtScanRest(item, rest))
+        {
+            return false;
+        }
+
+        if (!ownsPathToSlot)
+        {
+            CancelMotionPreservingPose(item.gameObject, state);
+        }
+
+        state.ScannedAtCounter[item.line] = slot;
+        state.Scanned[item.line] = slot;
+        WriteRestPose(state, item, rest);
+        return true;
+    }
+
+    private static bool IsAtScanRest(CounterItem item, (Vector3 Position, Quaternion Rotation) rest)
+    {
+        var actual = ActualPose(item.transform);
+        return (actual.Position - rest.Position).sqrMagnitude <= 0.0000000001f
+            && Mathf.Abs(Quaternion.Dot(actual.Rotation, rest.Rotation)) >= 0.999999f;
+    }
+
     private static float FinalizeNonUnderpassScan(
         Register register,
         CounterItem item,
         CounterProductGeometry geometry,
         RegisterState state,
-        bool isFromReserve,
-        CounterPlacement plannedStart,
-        CounterPlacement placement,
-        BaggingPackerSnapshot snapshot,
+        ScanPlan plan,
         out CounterPlacement? placedScanned
     )
     {
-        CounterPlacement? origin = isFromReserve
-            ? null
-            : geometry.CurrentPlacement(register, item, plannedStart);
+        CounterPlacement placement = plan.Target;
+        CounterPlacement? origin = plan.Origin;
         if (
             HasLayoutMotion(state, item)
             && geometry.WorldPose(register, placement) == (item.restPos, item.restRot)
         )
         {
+            CommitPackerSnapshot(state, plan.Packed);
             state.Scanned[item.line] = placement;
             placedScanned = placement;
             return GetRemainingMotionTime(item.gameObject);
         }
 
-        HashSet<int> displaced = CollectTargetOverlappingUnscanned(state, placement);
+        using var displacedLease = CollectTargetOverlappingUnscanned(state, placement);
+        HashSet<int> displaced = displacedLease.Value;
         var relocations = PlanDisplacements(register, state, displaced, origin, placement, []);
         if (
-            (displaced.Count > 0 || isFromReserve)
-            && !CanRevealAfterDisplacement(state, placement, displaced, relocations)
+            state.ScanBudget?.Exhausted == true
+            || state.ScanBudget?.TryAdmit(2 * relocations.Count + 3) == false
         )
         {
-            state.Packer.RestoreSnapshot(snapshot);
-            return KeepScanAtCounter(
+            return KeepScanAtCounter(register, item, state, plan.StartingSlot, out placedScanned);
+        }
+
+        if (displaced.Count > 0 || origin is null)
+        {
+            RevealClearance? clearance = PrepareRevealAfterDisplacement(
                 register,
                 item,
                 state,
-                isFromReserve ? null : plannedStart,
-                out placedScanned
+                placement,
+                displaced,
+                relocations
             );
+            if (clearance is null)
+            {
+                return KeepScanAtCounter(
+                    register,
+                    item,
+                    state,
+                    plan.StartingSlot,
+                    out placedScanned
+                );
+            }
+
+            plan = plan with { Reveal = clearance };
         }
 
-        state.Scanned[item.line] = placement;
-        ApplyDisplacements(register, state, displaced, relocations, origin);
+        return PublishScanPlacement(
+            register,
+            item,
+            geometry,
+            state,
+            plan,
+            displaced,
+            relocations,
+            out placedScanned
+        );
+    }
 
-        placedScanned = placement;
-        float? duration = origin is { } start
-            ? LaunchStandardScanMove(register, item, geometry, state, start, placement)
-            : TryLaunchVerticalReveal(register, item, geometry, state, placement, baseDelay: 0f);
+    private static float PublishScanPlacement(
+        Register register,
+        CounterItem item,
+        CounterProductGeometry geometry,
+        RegisterState state,
+        ScanPlan plan,
+        HashSet<int> displaced,
+        IReadOnlyList<CounterPlacement> relocations,
+        out CounterPlacement? placedScanned
+    )
+    {
+        CounterPlacement placement = plan.Target;
+        state.Scanned[item.line] = placement;
+        int committedPackerRevision = CommitPackerSnapshot(state, plan.Packed);
+        ApplyDisplacements(register, state, displaced, relocations, plan.Origin);
+        if (!IsStateOwned(register, state))
+        {
+            placedScanned = null;
+            return 0f;
+        }
+
+        float? duration = plan.Origin is { } start
+            ? LaunchStandardScanMove(register, item, geometry, state, start, placement, plan.Reveal)
+            : TryLaunchVerticalReveal(
+                register,
+                item,
+                geometry,
+                state,
+                placement,
+                baseDelay: 0f,
+                prepared: plan.Reveal
+            );
         if (duration is null)
         {
-            state.Packer.RestoreSnapshot(snapshot);
-            return KeepScanAtCounter(
-                register,
-                item,
-                state,
-                isFromReserve ? null : plannedStart,
-                out placedScanned
-            );
+            if (state.PackerRevision == committedPackerRevision)
+            {
+                CommitPackerSnapshot(state, plan.Before);
+            }
+
+            return KeepScanAtCounter(register, item, state, plan.StartingSlot, out placedScanned);
         }
 
+        placedScanned = placement;
         return duration.Value;
     }
 
-    private static bool CanRevealAfterDisplacement(
+    private sealed record RevealClearance(
+        CounterSurface Surface,
+        CounterPlacement Target,
+        CounterPlacement[] Obstacles,
+        float Height
+    );
+
+    private static RevealClearance? PrepareRevealAfterDisplacement(
+        Register register,
+        CounterItem item,
         RegisterState state,
         CounterPlacement target,
         HashSet<int> displaced,
         IReadOnlyList<CounterPlacement> relocations
     )
     {
-        List<CounterPlacement> obstacles = CollectScannedValues(state);
-        obstacles.AddRange(relocations);
-        obstacles.AddRange(
-            state.Unscanned.Values.Where(slot => !displaced.Contains(slot.LineIndex))
-        );
+        if (state.ScanBudget?.TryEvaluate() == false)
+        {
+            return null;
+        }
+
+        using ListLease<CounterPlacement> obstaclesLease =
+            displaced.Count == 0
+                ? CollectObstacles(
+                    register,
+                    state,
+                    item.line,
+                    null,
+                    includeDelayedOrigins: false,
+                    useMotionTargets: true
+                )
+                : CollectScannedValues(state);
+        List<CounterPlacement> obstacles = obstaclesLease.Value;
+        if (displaced.Count > 0)
+        {
+            obstacles.AddRange(relocations);
+            obstacles.AddRange(
+                state.Unscanned.Values.Where(slot => !displaced.Contains(slot.LineIndex))
+            );
+        }
+
         return CounterFlightPlanner.TryComputeVerticalRevealHeight(
             target,
             RevealHeightMeters,
             obstacles,
             state.Surface,
-            out _
-        );
+            out float height
+        )
+            ? new RevealClearance(state.Surface, target, obstacles.ToArray(), height)
+            : null;
     }
 
     private static int CountPendingLargeFlats(Register register)
@@ -470,7 +689,7 @@ internal static partial class RegisterGoods
         return count;
     }
 
-    private static List<CounterPlacement> CollectObstacles(
+    private static ListLease<CounterPlacement> CollectObstacles(
         Register register,
         RegisterState state,
         int scannedLine,
@@ -479,12 +698,12 @@ internal static partial class RegisterGoods
         bool useMotionTargets = false
     )
     {
-        List<CounterPlacement> result = state.ObstaclesScratch;
-        result.Clear();
+        ListLease<CounterPlacement> lease = state.RentObstacles();
+        List<CounterPlacement> result = lease.Value;
         CheckoutSession? session = register.Session;
         if (session is null || (state.Unscanned.Count == 0 && state.Scanned.Count == 0))
         {
-            return result;
+            return lease;
         }
 
         AddUnscannedObstacles(
@@ -502,7 +721,7 @@ internal static partial class RegisterGoods
             AddDelayedOriginObstacles(state, scannedLine, excludedLines, result);
         }
 
-        return result;
+        return lease;
     }
 
     private static void AddUnscannedObstacles(
@@ -566,11 +785,11 @@ internal static partial class RegisterGoods
         }
     }
 
-    private static List<CounterPlacement> CollectUnscannedValues(RegisterState state)
+    private static ListLease<CounterPlacement> CollectUnscannedValues(RegisterState state)
     {
         PruneFinishedMotions(state);
-        List<CounterPlacement> list = state.UnscannedScratch;
-        list.Clear();
+        ListLease<CounterPlacement> lease = state.RentUnscanned();
+        List<CounterPlacement> list = lease.Value;
         foreach (KeyValuePair<int, CounterPlacement> pair in state.Unscanned)
         {
             list.Add(pair.Value);
@@ -584,19 +803,19 @@ internal static partial class RegisterGoods
             }
         }
 
-        return list;
+        return lease;
     }
 
-    private static List<CounterPlacement> CollectScannedValues(RegisterState state)
+    private static ListLease<CounterPlacement> CollectScannedValues(RegisterState state)
     {
-        List<CounterPlacement> list = state.ScannedScratch;
-        list.Clear();
+        ListLease<CounterPlacement> lease = state.RentScanned();
+        List<CounterPlacement> list = lease.Value;
         foreach (KeyValuePair<int, CounterPlacement> pair in state.Scanned)
         {
             list.Add(pair.Value);
         }
 
-        return list;
+        return lease;
     }
 
     private static bool FitsByItself(CounterItemSpec spec, CounterZoneBounds zone)

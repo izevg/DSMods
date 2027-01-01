@@ -46,11 +46,7 @@ internal static partial class RegisterGoods
         CounterItem item,
         CounterProductGeometry geometry,
         RegisterState state,
-        BaggingPackerSnapshot snapshot,
-        bool isFromReserve,
-        CounterPlacement plannedStart,
-        CounterPlacement placement,
-        IReadOnlyList<CounterPlacement> lifted,
+        ScanPlan plan,
         int pendingLargeFlats,
         List<CounterPlacement> externalUnscanned,
         out CounterPlacement? placedScanned
@@ -62,54 +58,53 @@ internal static partial class RegisterGoods
                 item,
                 geometry,
                 state,
-                isFromReserve,
-                plannedStart,
-                placement,
-                lifted,
-                out float underpassDuration
+                plan,
+                out float duration
             )
         )
         {
-            placedScanned = placement;
-            return underpassDuration;
+            placedScanned = plan.Target;
+            return duration;
         }
 
-        state.Packer.RestoreSnapshot(snapshot);
+        state.ScanPacker.RestoreSnapshot(plan.Before);
+        state.PreparedScan = null;
         if (
-            !state.Packer.TryPlaceWithoutInsertion(
+            !state.ScanPacker.TryPlaceWithoutInsertion(
                 geometry.Spec,
-                out CounterPlacement fallbackPlacement,
+                out var fallback,
                 pendingLargeFlats,
-                externalUnscanned
+                externalUnscanned,
+                state.ScanBudget
             )
         )
         {
-            placedScanned = null;
-            StowOverflowItem(item, state);
-            return 0f;
-        }
-
-        if (!CanKeepUnscannedVisible(register, state, fallbackPlacement, []))
-        {
-            state.Packer.RestoreSnapshot(snapshot);
-            return KeepScanAtCounter(
+            return HandleUnavailableScan(
                 register,
                 item,
                 state,
-                isFromReserve ? null : plannedStart,
+                plan.StartingSlot,
                 out placedScanned
             );
         }
 
+        if (!CanKeepUnscannedVisible(register, state, fallback, []))
+        {
+            return KeepScanAtCounter(register, item, state, plan.StartingSlot, out placedScanned);
+        }
+
+        ScanPlan withoutInsertion = plan with
+        {
+            Target = fallback,
+            Packed = state.ScanPacker.CaptureSnapshot(),
+            Lifted = [],
+        };
         return FinalizeNonUnderpassScan(
             register,
             item,
             geometry,
             state,
-            isFromReserve,
-            plannedStart,
-            fallbackPlacement,
-            snapshot,
+            withoutInsertion,
             out placedScanned
         );
     }
@@ -120,27 +115,24 @@ internal static partial class RegisterGoods
         CounterProductGeometry geometry,
         RegisterState state,
         CounterPlacement startPlacement,
-        CounterPlacement placement
+        CounterPlacement placement,
+        RevealClearance? prepared = null
     )
     {
-        // A conflicting track can finish before launch. Its destination must already be
-        // clear of this route; the conflict delay accounts for its origin and transit.
-        List<CounterPlacement> obstacles = CollectObstacles(
-            register,
-            state,
-            item.line,
-            excludedLines: null,
-            includeDelayedOrigins: false,
-            useMotionTargets: true
-        );
-        CounterFlightPlan flight = CounterFlightPlanner.PlanScanFlight(
-            startPlacement,
-            placement,
-            obstacles,
-            startDelay: 0f,
-            inserted: false,
-            surface: state.Surface
-        );
+        if (
+            !TryPlanStandardScanFlight(
+                register,
+                state,
+                item.line,
+                startPlacement,
+                placement,
+                out CounterFlightPlan flight
+            )
+        )
+        {
+            return null;
+        }
+
         if (!flight.IsValid || MustVacateBeforeRetargeting(state, startPlacement))
         {
             return TryLaunchVerticalReveal(
@@ -150,7 +142,8 @@ internal static partial class RegisterGoods
                 state,
                 placement,
                 baseDelay: 0f,
-                originIfVisible: startPlacement
+                originIfVisible: startPlacement,
+                prepared: prepared
             );
         }
 
@@ -161,8 +154,8 @@ internal static partial class RegisterGoods
             flight = ShiftFlightDelay(flight, conflictDelay);
         }
 
-        WriteRestPose(state, item, geometry.WorldPose(register, placement));
-        LaunchScanFlight(register, item, geometry, state, flight);
+        var targetPose = geometry.WorldPose(register, placement);
+        WriteRestPose(state, item, targetPose);
         state.ActiveMotions[item.line] = new ActiveMotion(
             item,
             swept,
@@ -170,7 +163,44 @@ internal static partial class RegisterGoods
             placement,
             originOccupiedWhileDelayed: conflictDelay > 0f
         );
+        LaunchScanFlight(register, item, geometry, state, flight, targetPose);
         return flight.ReflowDelay;
+    }
+
+    private static bool TryPlanStandardScanFlight(
+        Register register,
+        RegisterState state,
+        int line,
+        CounterPlacement startPlacement,
+        CounterPlacement placement,
+        out CounterFlightPlan flight
+    )
+    {
+        // A conflicting track can finish before launch. Its destination must already be
+        // clear of this route; the conflict delay accounts for its origin and transit.
+        using var obstaclesLease = CollectObstacles(
+            register,
+            state,
+            line,
+            excludedLines: null,
+            includeDelayedOrigins: false,
+            useMotionTargets: true
+        );
+        if (state.ScanBudget?.TryEvaluate() == false)
+        {
+            flight = default;
+            return false;
+        }
+
+        flight = CounterFlightPlanner.PlanScanFlight(
+            startPlacement,
+            placement,
+            obstaclesLease.Value,
+            startDelay: 0f,
+            inserted: false,
+            surface: state.Surface
+        );
+        return true;
     }
 
     private static bool TryLaunchTransactionalUnderpass(
@@ -178,68 +208,104 @@ internal static partial class RegisterGoods
         CounterItem item,
         CounterProductGeometry geometry,
         RegisterState state,
-        bool isFromReserve,
-        CounterPlacement plannedStart,
-        CounterPlacement targetPlacement,
-        IReadOnlyList<CounterPlacement> lifted,
+        ScanPlan scan,
         out float totalDuration
     )
     {
         totalDuration = 0f;
-        CounterPlacement startPlacement = isFromReserve
-            ? targetPlacement
-            : geometry.CurrentPlacement(register, item, plannedStart);
-        if (!isFromReserve && MustVacateBeforeRetargeting(state, startPlacement))
+        if (scan.Origin is { } origin && MustVacateBeforeRetargeting(state, origin))
         {
             return false;
         }
 
-        HashSet<int> displaced = CollectTargetOverlappingUnscanned(state, targetPlacement);
-        CounterPlacement? origin = isFromReserve ? null : startPlacement;
+        using var displacedLease = CollectTargetOverlappingUnscanned(state, scan.Target);
+        using var liftedLinesLease = state.RentLiftedLines();
+        using var liftedBeforeLease = state.RentLiftedBefore();
         var relocations = PlanDisplacements(
             register,
             state,
-            displaced,
-            origin,
-            targetPlacement,
-            lifted
+            displacedLease.Value,
+            scan.Origin,
+            scan.Target,
+            scan.Lifted
         );
-        CounterUnderpassPlan plan = BuildValidatedUnderpassPlan(
+        CounterUnderpassPlan? plan = BuildValidatedUnderpassPlan(
             register,
             state,
             item.line,
-            isFromReserve,
-            startPlacement,
-            targetPlacement,
-            lifted,
-            displaced,
+            scan.Origin is null,
+            scan.Origin ?? scan.Target,
+            scan.Target,
+            scan.Lifted,
+            liftedLinesLease.Value,
+            liftedBeforeLease.Value,
+            displacedLease.Value,
             relocations,
             out float maxUpperRemaining,
             out float omittedOriginDelay
         );
-        if (!plan.IsValid)
+        if (
+            plan is not { IsValid: true }
+            || state.ScanBudget?.Exhausted == true
+            || state.ScanBudget?.TryAdmit(2 * relocations.Count) == false
+        )
         {
             return false;
         }
 
-        state.Scanned[item.line] = targetPlacement;
-        ApplyDisplacements(register, state, displaced, relocations, origin);
-        totalDuration = StartUnderpassTracks(
+        float earliestStart = Mathf.Max(
+            maxUpperRemaining > 0f ? maxUpperRemaining + ConflictPaddingSeconds : 0f,
+            omittedOriginDelay
+        );
+        totalDuration = PublishTransactionalUnderpass(
             register,
             item,
             geometry,
             state,
-            startPlacement,
-            targetPlacement,
-            lifted,
+            scan,
+            displacedLease.Value,
+            relocations,
+            liftedLinesLease.Value,
             plan,
-            Mathf.Max(
-                maxUpperRemaining > 0f ? maxUpperRemaining + ConflictPaddingSeconds : 0f,
-                omittedOriginDelay
-            ),
-            isFromReserve
+            earliestStart
         );
         return true;
+    }
+
+    private static float PublishTransactionalUnderpass(
+        Register register,
+        CounterItem item,
+        CounterProductGeometry geometry,
+        RegisterState state,
+        ScanPlan scan,
+        HashSet<int> displaced,
+        IReadOnlyList<CounterPlacement> relocations,
+        HashSet<int> liftedLines,
+        CounterUnderpassPlan plan,
+        float earliestStart
+    )
+    {
+        state.Scanned[item.line] = scan.Target;
+        CommitPackerSnapshot(state, scan.Packed);
+        ApplyDisplacements(register, state, displaced, relocations, scan.Origin);
+        if (!IsStateOwned(register, state))
+        {
+            return 0f;
+        }
+
+        return StartUnderpassTracks(
+            register,
+            item,
+            geometry,
+            state,
+            scan.Origin ?? scan.Target,
+            scan.Target,
+            scan.Lifted,
+            liftedLines,
+            plan,
+            earliestStart,
+            scan.Origin is null
+        );
     }
 
     private static float StartUnderpassTracks(
@@ -250,6 +316,7 @@ internal static partial class RegisterGoods
         CounterPlacement startPlacement,
         CounterPlacement targetPlacement,
         IReadOnlyList<CounterPlacement> lifted,
+        HashSet<int> liftedLines,
         CounterUnderpassPlan plan,
         float earliestStart,
         bool isFromReserve
@@ -259,12 +326,7 @@ internal static partial class RegisterGoods
             plan,
             out CounterBox3D incomingSwept
         );
-        float conflictDelay = ComputeConflictDelay(
-            state,
-            item.line,
-            underpassSwept,
-            state.LiftedLinesScratch
-        );
+        float conflictDelay = ComputeConflictDelay(state, item.line, underpassSwept, liftedLines);
         float startDelay = Mathf.Max(conflictDelay, earliestStart);
         WriteRestPose(state, item, geometry.WorldPose(register, targetPlacement));
         StartUpperUnderpassTracks(register, state, lifted, plan, startDelay);
@@ -289,7 +351,7 @@ internal static partial class RegisterGoods
         return startDelay + plan.TotalDuration;
     }
 
-    private static CounterUnderpassPlan BuildValidatedUnderpassPlan(
+    private static CounterUnderpassPlan? BuildValidatedUnderpassPlan(
         Register register,
         RegisterState state,
         int scannedLine,
@@ -297,6 +359,8 @@ internal static partial class RegisterGoods
         CounterPlacement startPlacement,
         CounterPlacement targetPlacement,
         IReadOnlyList<CounterPlacement> lifted,
+        HashSet<int> liftedLines,
+        List<CounterPlacement> liftedBefore,
         HashSet<int> displaced,
         IReadOnlyList<CounterPlacement> relocations,
         out float maxUpperRemaining,
@@ -308,10 +372,10 @@ internal static partial class RegisterGoods
             register,
             state,
             lifted,
-            state.LiftedLinesScratch,
-            state.LiftedBeforeScratch
+            liftedLines,
+            liftedBefore
         );
-        CounterUnderpassPlan immediate = PlanUnderpassForMode(
+        CounterUnderpassPlan? immediate = PlanUnderpassForMode(
             register,
             state,
             scannedLine,
@@ -319,11 +383,13 @@ internal static partial class RegisterGoods
             startPlacement,
             targetPlacement,
             lifted,
+            liftedLines,
+            liftedBefore,
             displaced,
             relocations,
             includeDelayedOrigins: true
         );
-        if (immediate.IsValid)
+        if (immediate is { IsValid: true })
         {
             return immediate;
         }
@@ -331,14 +397,14 @@ internal static partial class RegisterGoods
         float pendingOriginClearDelay = ComputeOmittedDelayedOriginDelay(
             state,
             scannedLine,
-            state.LiftedLinesScratch
+            liftedLines
         );
         if (pendingOriginClearDelay <= 0f)
         {
             return immediate;
         }
 
-        CounterUnderpassPlan postDelay = PlanUnderpassForMode(
+        CounterUnderpassPlan? postDelay = PlanUnderpassForMode(
             register,
             state,
             scannedLine,
@@ -346,11 +412,13 @@ internal static partial class RegisterGoods
             startPlacement,
             targetPlacement,
             lifted,
+            liftedLines,
+            liftedBefore,
             displaced,
             relocations,
             includeDelayedOrigins: false
         );
-        if (postDelay.IsValid)
+        if (postDelay is { IsValid: true })
         {
             omittedOriginDelay = pendingOriginClearDelay;
         }
@@ -358,7 +426,7 @@ internal static partial class RegisterGoods
         return postDelay;
     }
 
-    private static CounterUnderpassPlan PlanUnderpassForMode(
+    private static CounterUnderpassPlan? PlanUnderpassForMode(
         Register register,
         RegisterState state,
         int scannedLine,
@@ -366,26 +434,30 @@ internal static partial class RegisterGoods
         CounterPlacement startPlacement,
         CounterPlacement targetPlacement,
         IReadOnlyList<CounterPlacement> lifted,
+        HashSet<int> liftedLines,
+        List<CounterPlacement> liftedBefore,
         HashSet<int> displaced,
         IReadOnlyList<CounterPlacement> relocations,
         bool includeDelayedOrigins
     )
     {
-        List<CounterPlacement> staticObstacles = CollectObstacles(
+        using var obstaclesLease = CollectObstacles(
             register,
             state,
             scannedLine,
-            state.LiftedLinesScratch,
+            liftedLines,
             includeDelayedOrigins
         );
+        List<CounterPlacement> staticObstacles = obstaclesLease.Value;
         staticObstacles.RemoveAll(slot => displaced.Contains(slot.LineIndex));
         staticObstacles.AddRange(relocations);
         if (
             !isFromReserve
+            && (state.ScanBudget?.TryEvaluate() ?? true)
             && CounterFlightPlanner.PlanUnderpass(
                 startPlacement,
                 targetPlacement,
-                state.LiftedBeforeScratch,
+                liftedBefore,
                 lifted,
                 staticObstacles,
                 state.Surface
@@ -396,9 +468,14 @@ internal static partial class RegisterGoods
             return direct;
         }
 
+        if (state.ScanBudget?.TryEvaluate() == false)
+        {
+            return default;
+        }
+
         return CounterFlightPlanner.PlanStagedUnderpass(
             targetPlacement,
-            state.LiftedBeforeScratch,
+            liftedBefore,
             lifted,
             staticObstacles,
             state.Surface
@@ -571,36 +648,46 @@ internal static partial class RegisterGoods
         CounterPlacement target,
         float baseDelay,
         CounterPlacement? originIfVisible = null,
-        CounterPlacement? otherOrigin = null
+        CounterPlacement? otherOrigin = null,
+        RevealClearance? prepared = null,
+        bool enforceBudget = true
     )
     {
         // The reveal may start after a conflicting motion has vacated the column.
         // Validate its height against the settled destinations and account for the transit below.
-        List<CounterPlacement> obstacles = CollectObstacles(
-            register,
-            state,
-            item.line,
-            excludedLines: null,
-            includeDelayedOrigins: false,
-            useMotionTargets: true
-        );
-        if (otherOrigin is { } occupied)
-        {
-            obstacles.Add(occupied);
-        }
-
-        if (
-            !CounterFlightPlanner.TryComputeVerticalRevealHeight(
-                target,
-                RevealHeightMeters,
-                obstacles,
-                state.Surface,
-                out float revealHeight
+        float revealHeight;
+        using (
+            var obstaclesLease = CollectObstacles(
+                register,
+                state,
+                item.line,
+                excludedLines: null,
+                includeDelayedOrigins: false,
+                useMotionTargets: true
             )
         )
         {
-            return null;
+            List<CounterPlacement> obstacles = obstaclesLease.Value;
+            if (otherOrigin is { } occupied)
+            {
+                obstacles.Add(occupied);
+            }
+
+            if (
+                !TryGetRevealHeight(
+                    state,
+                    target,
+                    obstacles,
+                    prepared,
+                    enforceBudget,
+                    out revealHeight
+                )
+            )
+            {
+                return null;
+            }
         }
+
         CounterBox3D revealBox = RevealEnvelope(
             CounterFlightPlanner.RestingBox(target),
             revealHeight
@@ -618,6 +705,37 @@ internal static partial class RegisterGoods
             originIfVisible
         );
         return startDelay + RevealDurationSeconds;
+    }
+
+    private static bool TryGetRevealHeight(
+        RegisterState state,
+        CounterPlacement target,
+        List<CounterPlacement> obstacles,
+        RevealClearance? prepared,
+        bool enforceBudget,
+        out float height
+    )
+    {
+        if (
+            prepared is not null
+            && ReferenceEquals(prepared.Surface, state.Surface)
+            && prepared.Target == target
+            && prepared.Obstacles.SequenceEqual(obstacles)
+        )
+        {
+            height = prepared.Height;
+            return true;
+        }
+
+        height = 0f;
+        return (!enforceBudget || state.ScanBudget?.TryEvaluate() != false)
+            && CounterFlightPlanner.TryComputeVerticalRevealHeight(
+                target,
+                RevealHeightMeters,
+                obstacles,
+                state.Surface,
+                out height
+            );
     }
 
     private static void StartTrackedVerticalReveal(
@@ -689,35 +807,64 @@ internal static partial class RegisterGoods
         CounterItem item,
         CounterProductGeometry geometry,
         RegisterState state,
-        CounterFlightPlan flight
+        CounterFlightPlan flight,
+        (Vector3 Position, Quaternion Rotation) targetPose
     )
     {
         CancelTrackedUnderpass(item.gameObject, state);
         var origin = ActualPose(item.transform);
+        int revision = state.ScanRevision;
         if (flight.SecondLeg is { } second)
         {
+            var waypointPose = geometry.WorldPose(register, flight.FirstLeg.To);
             CounterMovePath path = CounterMovePath.Go(
                 item.gameObject,
-                geometry.WorldPose(register, flight.FirstLeg.To),
+                waypointPose,
                 (flight.FirstLeg.Duration, flight.FirstLeg.Delay, flight.FirstLeg.Lift),
-                (item.restPos, item.restRot),
+                targetPose,
                 (second.Duration, second.Lift)
             );
-            state.ActivePaths.Add(path);
-            TrackMotion(state, item, path.FirstMove, origin);
+            if (
+                IsStateOwned(register, state)
+                && (
+                    state.ScanRevision == revision
+                    || (
+                        item.restPos.Equals(targetPose.Position)
+                        && item.restRot.Equals(targetPose.Rotation)
+                        && path.enabled
+                    )
+                )
+            )
+            {
+                state.ActivePaths.Add(path);
+                TrackMotion(state, item, path.FirstMove, origin);
+            }
+            else if (
+                path.FirstMove is { enabled: true } firstMove
+                && firstMove.to.Equals(waypointPose.Position)
+                && firstMove.r1.Equals(waypointPose.Rotation)
+                && (
+                    !item.restPos.Equals(targetPose.Position)
+                    || !item.restRot.Equals(targetPose.Rotation)
+                )
+            )
+            {
+                RestoreSupersededMove(register, state, item, firstMove);
+            }
+
             return;
         }
 
         CancelTrackedPath(item.gameObject, state);
         CounterMove? move = CounterMove.Go(
             item.gameObject,
-            item.restPos,
-            item.restRot,
+            targetPose.Position,
+            targetPose.Rotation,
             flight.FirstLeg.Duration,
             flight.FirstLeg.Delay,
             flight.FirstLeg.Lift
         );
-        TrackMotion(state, item, move, origin);
+        ReconcileMoveAfterGo(register, state, item, move, targetPose, origin, revision);
     }
 
     private static CounterFlightPlan ShiftFlightDelay(CounterFlightPlan plan, float extraDelay)
@@ -735,13 +882,13 @@ internal static partial class RegisterGoods
         return new CounterFlightPlan(first, second, plan.ReflowDelay + extraDelay, plan.IsValid);
     }
 
-    private static HashSet<int> CollectTargetOverlappingUnscanned(
+    private static SetLease<int> CollectTargetOverlappingUnscanned(
         RegisterState state,
         CounterPlacement target
     )
     {
-        HashSet<int> excluded = state.DisplacedLinesScratch;
-        excluded.Clear();
+        SetLease<int> lease = state.RentDisplacedLines();
+        HashSet<int> excluded = lease.Value;
         foreach (KeyValuePair<int, CounterPlacement> pair in state.Unscanned)
         {
             if (PlacementsCollide(pair.Value, target))
@@ -750,7 +897,7 @@ internal static partial class RegisterGoods
             }
         }
 
-        return excluded;
+        return lease;
     }
 
     private static bool MustVacateBeforeRetargeting(RegisterState state, CounterPlacement current)
@@ -826,8 +973,8 @@ internal static partial class RegisterGoods
 
     private static void PruneFinishedMotions(RegisterState state)
     {
-        List<int> stale = state.PruneKeysScratch;
-        stale.Clear();
+        using var staleLease = state.RentPruneKeys();
+        List<int> stale = staleLease.Value;
         foreach (KeyValuePair<int, ActiveMotion> pair in state.ActiveMotions)
         {
             CounterItem item = pair.Value.Item;

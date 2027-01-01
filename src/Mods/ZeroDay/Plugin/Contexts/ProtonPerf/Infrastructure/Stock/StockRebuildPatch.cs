@@ -4,6 +4,7 @@ using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using BepInEx.Configuration;
 using DojinshiShop.ModsBase.Runtime.Patching;
 using DojinshiShop.ZeroDay.Domain.ProtonPerf;
@@ -24,12 +25,39 @@ internal static class StockRebuildPatch
 
     private sealed class BatchState
     {
-        internal ShelfRebuildWindow Window { get; } = new();
-        internal int? Revision { get; set; }
         internal StaffPlacementBurst StaffBurst;
         internal StaffAgent? Staff { get; set; }
         internal bool StaffInterrupted { get; set; }
+        internal StaffBatchStamp StaffStamp { get; set; }
     }
+
+    [StructLayout(LayoutKind.Auto)]
+    private readonly record struct StaffBatchStamp(
+        ShelfSlot Slot,
+        GameObject Root,
+        LODGroup Group,
+        int Version,
+        int StockVersion,
+        int Members,
+        int Products,
+        int Parts,
+        bool Lod0,
+        bool ForcedLod0
+    );
+
+    private static StaffBatchStamp StaffStamp(StockBatcher.Batch batch) =>
+        new(
+            batch.slot,
+            batch.root,
+            batch.group,
+            batch.version,
+            batch.stockVersion,
+            batch.members.Count,
+            batch.byProduct.Count,
+            batch.parts.Count,
+            batch.lod0,
+            batch.forced0
+        );
 
     internal delegate bool AffordPrefix(bool finish, ref bool __result);
 
@@ -46,7 +74,24 @@ internal static class StockRebuildPatch
 
     internal static void BatchCreated(StockBatcher.Batch __instance)
     {
-        States.Add(__instance, new BatchState());
+        if (QuietSeconds?.Value > 0)
+        {
+            States.Add(__instance, new BatchState());
+        }
+    }
+
+    internal static void BatchCollected(StockBatcher.Batch __instance, bool __runOriginal)
+    {
+        if (
+            __runOriginal
+            && States.TryGetValue(__instance, out BatchState state)
+            && state.StaffBurst.HasPlacement
+        )
+        {
+            // Collect establishes the current originals. Their geometry and materials
+            // stay live throughout the burst, independent of the stale combined mesh.
+            state.StaffStamp = StaffStamp(__instance);
+        }
     }
 
     internal static void RecordStaffPlacement(StaffAgent staff, ShelfSlot slot, double now)
@@ -58,6 +103,7 @@ internal static class StockRebuildPatch
         {
             BatchState state = States.GetValue(batch, static _ => new BatchState());
             state.Staff = staff;
+            state.StaffStamp = StaffStamp(batch);
             state.StaffBurst.RecordPlacement(now);
         }
     }
@@ -76,40 +122,11 @@ internal static class StockRebuildPatch
         }
     }
 
-    internal static void BatchCollected(StockBatcher.Batch __instance, bool __runOriginal)
-    {
-        if (
-            __runOriginal
-            && States.TryGetValue(__instance, out BatchState state)
-            && !state.StaffBurst.HasPlacement
-        )
-        {
-            if (
-                CanDebounce(__instance)
-                && QuietSeconds!.Value > 0
-                && state.Revision is int revision
-                && StockBatchRevision.Read(__instance) == revision
-            )
-            {
-                state.Window.RecordChange(Time.realtimeSinceStartupAsDouble);
-            }
-            else
-            {
-                state.Window.Reset();
-                state.Revision = null;
-            }
-        }
-    }
-
     internal static void BatchSettled(StockBatcher.Batch __instance, bool __runOriginal)
     {
-        if (__runOriginal && States.TryGetValue(__instance, out BatchState state))
+        if (__runOriginal)
         {
-            state.Staff = null;
-            state.StaffBurst = default;
-            state.StaffInterrupted = false;
-            state.Window.Reset();
-            state.Revision = StockBatchRevision.Read(__instance);
+            States.Remove(__instance);
         }
     }
 
@@ -358,6 +375,9 @@ internal static class StockRebuildPatch
         if (
             state.StaffInterrupted
             || !IsDebounceEligible(batch)
+            || !state.StaffStamp.Equals(StaffStamp(batch))
+            || !StockBatcher.batches.TryGetValue(batch.slot, out StockBatcher.Batch owner)
+            || !ReferenceEquals(batch, owner)
             || !state.StaffBurst.ShouldWait(
                 Time.realtimeSinceStartupAsDouble,
                 quiet,
@@ -390,22 +410,8 @@ internal static class StockRebuildPatch
             return false;
         }
 
-        if (state.StaffBurst.HasPlacement)
-        {
-            return WaitForStaff(batch, state);
-        }
-
-        if (
-            !CanDebounce(batch)
-            || state.Revision is not int revision
-            || StockBatchRevision.Read(batch) != revision
-        )
-        {
-            state.Window.Reset();
-            state.Revision = null;
-            return false;
-        }
-
-        return state.Window.ShouldWait(Time.realtimeSinceStartupAsDouble, QuietSeconds!.Value);
+        // A staff burst keeps live originals visible. Ordinary debounce would
+        // need a reliable appearance baseline, which mutable Unity meshes lack.
+        return state.StaffBurst.HasPlacement && WaitForStaff(batch, state);
     }
 }

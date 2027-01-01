@@ -50,6 +50,35 @@ public sealed class CounterGeometryTests
     }
 
     [Fact]
+    public void CachedGeometryRemeasuresAChildThatMovesAtTheSameProductScale()
+    {
+        using var scene = new CounterRuntimeHarness();
+        (GameObject go, Transform root) = scene.CreateGameObject();
+        CounterItem item = scene.AddComponent<CounterItem>(go);
+        item.product = scene.AddComponent<Product>(go);
+        item.product.format = ProductFormat.TcgBox;
+        scene.AddBox(go, new Bounds(Vector3.zero, Vector3.one * 0.10f));
+        (GameObject child, Transform childTransform) = scene.CreateGameObject(
+            new Vector3(0.15f, 0f, 0f)
+        );
+        scene.SetParent(childTransform, root);
+        scene.AddBox(child, new Bounds(Vector3.zero, Vector3.one * 0.10f));
+        var read = CounterRuntimeHarness.GetCompiled<Func<CounterItem, CounterProductGeometry>>(
+            typeof(CounterProductGeometry),
+            nameof(CounterProductGeometry.Read),
+            [typeof(CounterItem)]
+        );
+        CounterProductGeometry original = read(item);
+
+        scene.SetPose(child, new Vector3(0.35f, 0f, 0f), Quaternion.identity);
+        CounterProductGeometry changed = read(item);
+
+        Assert.Equal(original.CachedScale, changed.CachedScale);
+        Assert.False(changed.SameGeometry(original));
+        Assert.Equal(0.45f, changed.Spec.Width, precision: 4);
+    }
+
+    [Fact]
     public void UnrolledTapestryKeepsItsMeasuredFlatDimensions()
     {
         Vector3 size = ProductFormats.Size(ProductFormat.Tapestry);

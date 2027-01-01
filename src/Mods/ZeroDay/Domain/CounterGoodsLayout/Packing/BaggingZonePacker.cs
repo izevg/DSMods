@@ -39,18 +39,33 @@ public sealed class BaggingZonePacker
         out CounterPlacement placement,
         int pendingLargeFlatCount = 0,
         IReadOnlyList<CounterPlacement>? externalObstacles = null
+    ) =>
+        TryPlaceWithoutInsertion(
+            item,
+            out placement,
+            pendingLargeFlatCount,
+            externalObstacles,
+            shared: null
+        );
+
+    public bool TryPlaceWithoutInsertion(
+        CounterItemSpec item,
+        out CounterPlacement placement,
+        int pendingLargeFlatCount,
+        IReadOnlyList<CounterPlacement>? externalObstacles,
+        CounterScanBudget? shared
     )
     {
         bool hasExternal = externalObstacles is not null && externalObstacles.Count > 0;
         _surface.SetExternalObstacles(externalObstacles);
         try
         {
-            if (pendingLargeFlatCount > 0 && _surface.TryStandOnEndReserved(item, out placement))
+            if (pendingLargeFlatCount > 0 && TryReserved(item, out placement, shared))
             {
                 return true;
             }
 
-            if (TryPlaceNonInsertion(item, out placement))
+            if (TryPlaceNonInsertion(item, out placement, shared))
             {
                 return true;
             }
@@ -58,10 +73,8 @@ public sealed class BaggingZonePacker
             if (hasExternal)
             {
                 _surface.SetExternalObstacles(null);
-                return (
-                        pendingLargeFlatCount > 0
-                        && _surface.TryStandOnEndReserved(item, out placement)
-                    ) || TryPlaceNonInsertion(item, out placement);
+                return (pendingLargeFlatCount > 0 && TryReserved(item, out placement, shared))
+                    || TryPlaceNonInsertion(item, out placement, shared);
             }
 
             return false;
@@ -79,6 +92,23 @@ public sealed class BaggingZonePacker
         out IReadOnlyList<CounterPlacement> lifted,
         int pendingLargeFlatCount = 0,
         IReadOnlyList<CounterPlacement>? externalObstacles = null
+    ) =>
+        TryPlace(
+            item,
+            out placement,
+            out lifted,
+            pendingLargeFlatCount,
+            externalObstacles,
+            shared: null
+        );
+
+    public bool TryPlace(
+        CounterItemSpec item,
+        out CounterPlacement placement,
+        out IReadOnlyList<CounterPlacement> lifted,
+        int pendingLargeFlatCount,
+        IReadOnlyList<CounterPlacement>? externalObstacles,
+        CounterScanBudget? shared
     )
     {
         bool hasExternal = externalObstacles is not null && externalObstacles.Count > 0;
@@ -86,12 +116,12 @@ public sealed class BaggingZonePacker
         try
         {
             lifted = [];
-            if (pendingLargeFlatCount > 0 && _surface.TryStandOnEndReserved(item, out placement))
+            if (pendingLargeFlatCount > 0 && TryReserved(item, out placement, shared))
             {
                 return true;
             }
 
-            if (_surface.TryInsertUnder(item, out placement, out lifted))
+            if (_surface.TryInsertUnder(item, out placement, out lifted, shared))
             {
                 return true;
             }
@@ -99,7 +129,7 @@ public sealed class BaggingZonePacker
             if (hasExternal)
             {
                 _surface.SetExternalObstacles(null);
-                if (_surface.TryInsertUnder(item, out placement, out lifted))
+                if (_surface.TryInsertUnder(item, out placement, out lifted, shared))
                 {
                     return true;
                 }
@@ -107,7 +137,7 @@ public sealed class BaggingZonePacker
                 _surface.SetExternalObstacles(externalObstacles);
             }
 
-            if (TryPlaceNonInsertion(item, out placement))
+            if (TryPlaceNonInsertion(item, out placement, shared))
             {
                 return true;
             }
@@ -115,10 +145,8 @@ public sealed class BaggingZonePacker
             if (hasExternal)
             {
                 _surface.SetExternalObstacles(null);
-                return (
-                        pendingLargeFlatCount > 0
-                        && _surface.TryStandOnEndReserved(item, out placement)
-                    ) || TryPlaceNonInsertion(item, out placement);
+                return (pendingLargeFlatCount > 0 && TryReserved(item, out placement, shared))
+                    || TryPlaceNonInsertion(item, out placement, shared);
             }
 
             return false;
@@ -129,12 +157,39 @@ public sealed class BaggingZonePacker
         }
     }
 
-    private bool TryPlaceNonInsertion(CounterItemSpec item, out CounterPlacement placement) =>
-        (
+    private bool TryReserved(
+        CounterItemSpec item,
+        out CounterPlacement placement,
+        CounterScanBudget? shared
+    )
+    {
+        var budget = new CounterSearchBudget(CounterPackingSurface.DefaultDirectBudget, shared);
+        return _surface.TryStandOnEndReserved(item, out placement, ref budget);
+    }
+
+    private bool TryPlaceNonInsertion(
+        CounterItemSpec item,
+        out CounterPlacement placement,
+        CounterScanBudget? shared
+    )
+    {
+        var budget = new CounterSearchBudget(CounterPackingSurface.DefaultDirectBudget, shared);
+        if (
             (item.Kind is CounterItemKind.FlatStackable or CounterItemKind.RolledScroll)
             && item.HasPhysicalDimensions
-            && _surface.TryStack(item, out placement, preferTidy: true)
+            && _surface.TryStack(item, out placement, ref budget, preferTidy: true)
         )
-        || _surface.TryPlace(item, out placement)
-        || _surface.TryStandOnEnd(item, out placement);
+        {
+            return true;
+        }
+
+        budget = new CounterSearchBudget(CounterPackingSurface.DefaultDirectBudget, shared);
+        if (_surface.TryPlace(item, out placement, ref budget))
+        {
+            return true;
+        }
+
+        budget = new CounterSearchBudget(CounterPackingSurface.DefaultDirectBudget, shared);
+        return _surface.TryStandOnEnd(item, out placement, ref budget);
+    }
 }

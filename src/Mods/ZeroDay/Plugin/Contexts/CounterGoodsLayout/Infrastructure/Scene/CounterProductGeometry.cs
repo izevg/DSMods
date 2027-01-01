@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using DojinshiShop.ModsBase.Runtime.Resources.Buffers;
 using DojinshiShop.ZeroDay.Domain.CounterGoodsLayout;
@@ -15,10 +16,32 @@ internal readonly record struct CounterProductGeometry(
     Vector3 LocalCenter,
     Vector3 CachedScale = default,
     Product? Owner = null,
-    ProductData? Data = null
+    ProductData? Data = null,
+    ProductFormat Format = default,
+    Vector3 LocalScale = default
 )
 {
     private static readonly List<Collider> ColliderScratch = new(4);
+
+    private static readonly ConditionalWeakTable<CounterItem, GeometrySample> Samples = new();
+
+    [StructLayout(LayoutKind.Auto)]
+    private readonly record struct GeometryInput(
+        Component Component,
+        Bounds Bounds,
+        Matrix4x4 IntoProduct,
+        Mesh? Mesh,
+        bool Solid
+    );
+
+    private sealed class GeometrySample
+    {
+        internal List<GeometryInput> Sources = [];
+        internal List<GeometryInput> Observed = [];
+        internal CounterProductGeometry Geometry;
+    }
+
+    internal static void ClearCache() => Samples.Clear();
 
     internal CounterItemSpec Spec { get; } = Spec;
 
@@ -36,11 +59,71 @@ internal readonly record struct CounterProductGeometry(
 
         Transform root = product.transform;
         Vector3 scale = root.lossyScale;
+        Vector3 localScale = root.localScale;
+        if (!UniformPositive(localScale) || !UniformPositive(scale))
+        {
+            return default;
+        }
+
+        GeometrySample sample = Samples.GetOrCreateValue(item);
+        CounterProductGeometry previous = sample.Geometry;
+        ProductData data = product.data;
+        ProductFormat format = product.Format;
+        List<GeometryInput> observed = sample.Observed;
+        observed.Clear();
+        ReadGeometryInputs(product, observed);
         if (
-            !UniformPositive(root.localScale)
-            || !UniformPositive(scale)
-            || Measure(product) is not { } bounds
+            ReferenceEquals(product, previous.Owner)
+            && ReferenceEquals(data, previous.Data)
+            && format == previous.Format
+            && localScale.Equals(previous.LocalScale)
+            && scale.Equals(previous.CachedScale)
+            && item.line == previous.Spec.LineIndex
+            && SameInputs(observed, sample.Sources)
         )
+        {
+            return previous;
+        }
+
+        (sample.Sources, sample.Observed) = (observed, sample.Sources);
+        sample.Geometry = BuildGeometry(
+            item.line,
+            product,
+            data,
+            format,
+            scale,
+            localScale,
+            observed
+        );
+        return sample.Geometry;
+    }
+
+    private static CounterProductGeometry BuildGeometry(
+        int line,
+        Product product,
+        ProductData data,
+        ProductFormat format,
+        Vector3 scale,
+        Vector3 localScale,
+        List<GeometryInput> inputs
+    )
+    {
+        Bounds? result = null;
+        foreach (GeometryInput input in inputs)
+        {
+            Bounds measured = CounterBoundsProjection.TransformBounds(
+                input.Bounds,
+                input.IntoProduct
+            );
+            if (input.Solid && (!Positive(measured.size) || !Finite(measured.center)))
+            {
+                return default;
+            }
+
+            Include(ref result, measured);
+        }
+
+        if (result is not { } bounds)
         {
             return default;
         }
@@ -48,8 +131,26 @@ internal readonly record struct CounterProductGeometry(
         Vector3 size = Vector3.Scale(bounds.size, scale);
         Vector3 center = Vector3.Scale(bounds.center, scale);
         return Finite(center) && Positive(size)
-            ? new(Describe(product.Format, item.line, size), center, scale, product, product.data)
+            ? new(Describe(format, line, size), center, scale, product, data, format, localScale)
             : default;
+    }
+
+    private static bool SameInputs(List<GeometryInput> current, List<GeometryInput> previous)
+    {
+        if (current.Count != previous.Count)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < current.Count; i++)
+        {
+            if (!current[i].Equals(previous[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     internal bool IsValid =>
@@ -58,6 +159,8 @@ internal readonly record struct CounterProductGeometry(
     internal bool SameGeometry(CounterProductGeometry previous) =>
         ReferenceEquals(Owner, previous.Owner)
         && ReferenceEquals(Data, previous.Data)
+        && Format == previous.Format
+        && LocalScale == previous.LocalScale
         && Spec.Kind == previous.Spec.Kind
         && Spec.CanStandOnEnd == previous.Spec.CanStandOnEnd
         && MathF.Abs(Spec.Width - previous.Spec.Width) <= 0.00001f
@@ -176,11 +279,10 @@ internal readonly record struct CounterProductGeometry(
         return rotation;
     }
 
-    private static Bounds? Measure(Product product)
+    private static void ReadGeometryInputs(Product product, List<GeometryInput> inputs)
     {
-        Bounds? result = null;
         Matrix4x4 toProduct = product.transform.worldToLocalMatrix;
-        IncludeVisualBounds(product, toProduct, ref result);
+        IncludeVisualInputs(product, toProduct, inputs);
 
         ColliderScratch.Clear();
         product.GetComponentsInChildren(includeInactive: false, ColliderScratch);
@@ -191,21 +293,32 @@ internal readonly record struct CounterProductGeometry(
                 continue;
             }
 
-            if (MeasureSolid(collider, toProduct) is not { } solid)
+            GeometryInput input = collider switch
             {
-                return null;
-            }
-
-            Include(ref result, solid);
+                BoxCollider box => new(
+                    box,
+                    new Bounds(box.center, box.size),
+                    toProduct * box.transform.localToWorldMatrix,
+                    null,
+                    true
+                ),
+                MeshCollider mesh when mesh.sharedMesh is { } shape && shape != null => new(
+                    mesh,
+                    shape.bounds,
+                    toProduct * mesh.transform.localToWorldMatrix,
+                    shape,
+                    true
+                ),
+                _ => new(collider, collider.bounds, toProduct, null, true),
+            };
+            inputs.Add(input);
         }
-
-        return result;
     }
 
-    private static void IncludeVisualBounds(
+    private static void IncludeVisualInputs(
         Product product,
         Matrix4x4 toProduct,
-        ref Bounds? result
+        List<GeometryInput> inputs
     )
     {
         List<Renderer> renderers = RendererBufferPool.RentList();
@@ -220,11 +333,15 @@ internal readonly record struct CounterProductGeometry(
                     && renderer is MeshRenderer or SkinnedMeshRenderer
                 )
                 {
-                    Bounds visual = CounterBoundsProjection.TransformBounds(
-                        renderer.localBounds,
-                        toProduct * renderer.localToWorldMatrix
+                    inputs.Add(
+                        new(
+                            renderer,
+                            renderer.localBounds,
+                            toProduct * renderer.localToWorldMatrix,
+                            null,
+                            false
+                        )
                     );
-                    Include(ref result, visual);
                 }
             }
         }
@@ -232,24 +349,6 @@ internal readonly record struct CounterProductGeometry(
         {
             RendererBufferPool.ReturnList(renderers);
         }
-    }
-
-    private static Bounds? MeasureSolid(Collider collider, Matrix4x4 toProduct)
-    {
-        Bounds measured = collider switch
-        {
-            BoxCollider box => CounterBoundsProjection.TransformBounds(
-                new Bounds(box.center, box.size),
-                toProduct * box.transform.localToWorldMatrix
-            ),
-            MeshCollider mesh when mesh.sharedMesh != null =>
-                CounterBoundsProjection.TransformBounds(
-                    mesh.sharedMesh.bounds,
-                    toProduct * mesh.transform.localToWorldMatrix
-                ),
-            _ => CounterBoundsProjection.TransformBounds(collider.bounds, toProduct),
-        };
-        return Positive(measured.size) && Finite(measured.center) ? measured : null;
     }
 
     private static void Include(ref Bounds? result, Bounds bounds)

@@ -98,4 +98,12 @@ internal static class CounterMoveAdapter
         generation.Register = register;
         generation.Origin = origin;
     }
+
+    internal static void ClearDelayedLaunch(CounterMove? move)
+    {
+        if (move != null && MoveGenerations.TryGetValue(move, out MoveGeneration generation))
+        {
+            generation.Register = null;
+        }
+    }
 }

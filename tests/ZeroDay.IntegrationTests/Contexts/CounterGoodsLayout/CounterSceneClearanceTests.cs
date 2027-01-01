@@ -65,6 +65,32 @@ public sealed class CounterSceneClearanceTests
     }
 
     [Fact]
+    public void MovingAnExternalStandReplacesTheCachedProjectionAndThenReusesIt()
+    {
+        using var scene = new CounterRuntimeHarness();
+        (GameObject tabletop, Transform unit) = scene.CreateGameObject();
+        scene.AddBox(tabletop, new Bounds(new Vector3(0f, -0.1f, 0f), new Vector3(1f, 0.2f, 0.8f)));
+        (GameObject stand, Transform standRoot) = scene.CreateGameObject(new Vector3(0.2f, 0f, 0f));
+        scene.SetName(standRoot, "BagStand");
+        scene.AddBox(stand, new Bounds(new Vector3(0f, 0.06f, 0f), new Vector3(0.1f, 0.12f, 0.1f)));
+        var register = (Register)RuntimeHelpers.GetUninitializedObject(typeof(Register));
+        FakeUnityObject.SetField(register, "bagStand", stand);
+        var read = CounterRuntimeHarness.GetCompiled<Func<Register, Transform, CounterSurface?>>(
+            typeof(CounterSceneReader),
+            "MeasureUnit",
+            [typeof(Register), typeof(Transform)]
+        );
+        CounterSurface original = Assert.IsType<CounterSurface>(read(register, unit));
+
+        scene.SetPose(stand, new Vector3(0.35f, 0f, 0f), Quaternion.identity);
+        CounterSurface changed = Assert.IsType<CounterSurface>(read(register, unit));
+
+        Assert.NotSame(original, changed);
+        Assert.Equal(0.30f, Assert.Single(changed.Obstacles).MinX, precision: 4);
+        Assert.Same(changed, read(register, unit));
+    }
+
+    [Fact]
     public void TriggerOnlyTabletopDoesNotProvideSupport()
     {
         using var scene = new CounterRuntimeHarness();

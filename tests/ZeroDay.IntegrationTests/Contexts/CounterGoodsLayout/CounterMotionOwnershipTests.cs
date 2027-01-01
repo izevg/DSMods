@@ -146,6 +146,29 @@ public sealed class CounterMotionOwnershipTests
     }
 
     [Fact]
+    public void DelayedLaunchObservesSurfaceChangesAfterTheInitialPlanWasPublished()
+    {
+        using var harness = new CounterRuntimeHarness { ValidateLaunches = true };
+        (GameObject go, CounterItem item) = CreateCheckoutProduct(harness, 0, ProductFormat.Manga);
+        Register register = CreateRegisterWithSession(
+            CheckoutStep.Scanning,
+            [new CheckoutLine()],
+            [item]
+        );
+        CounterRuntimeHarness.InvokeBegin(register);
+        Assert.True(CounterRuntimeHarness.HasRegisterState(register));
+        Assert.Single(harness.MoveGoCalls);
+
+        harness.RegisterStandFootprint = new CounterZoneBounds(-1f, 1f, -1f, 1f);
+        harness.StepFrame(0.15f);
+        harness.StepFrame(0.02f);
+
+        Assert.False(CounterRuntimeHarness.HasRegisterState(register));
+        Assert.False(harness.IsEnabled(harness.GetComponent<CounterMove>(go)!));
+        Assert.False(register.Session.Lines[0].scanned);
+    }
+
+    [Fact]
     public void CancelPathsAndClearDisableTrackedPathsEvenOnInactiveProducts()
     {
         using var harness = new CounterRuntimeHarness();

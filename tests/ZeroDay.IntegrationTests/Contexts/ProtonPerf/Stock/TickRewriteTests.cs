@@ -76,6 +76,27 @@ public sealed class TickRewriteTests
         Assert.True(StockRebuildPatch.EffectiveTick!.Pump);
     }
 
+    [Fact]
+    public void WaitDecisionIsInsertedImmediatelyAfterNativeVisibility()
+    {
+        List<CodeInstruction> body = StockRebuildPatch
+            .Tick(PatchInstructions.OriginalInstructions(Tick))
+            .ToList();
+        MethodInfo show = AccessTools.DeclaredMethod(
+            typeof(StockBatcher.Batch),
+            nameof(StockBatcher.Batch.Show)
+        );
+        MethodInfo wait = AccessTools.DeclaredMethod(
+            typeof(StockRebuildPatch),
+            "ShouldWaitWithOriginals"
+        );
+
+        int showIndex = body.FindIndex(code => code.Calls(show));
+
+        Assert.True(showIndex >= 0);
+        Assert.Equal(showIndex + 2, body.FindIndex(code => code.Calls(wait)));
+    }
+
     private static ExactPatchScope Install(string name)
     {
         var scope = new ExactPatchScope("tests.stock.foreign");

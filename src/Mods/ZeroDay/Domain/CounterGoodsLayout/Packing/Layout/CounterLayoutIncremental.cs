@@ -19,8 +19,32 @@ public static partial class CounterLayoutPlanner
         CounterSurface surface,
         IReadOnlyList<CounterPlacement>? reservedObstacles = null,
         bool preferGoodsSide = true
+    ) =>
+        PlanIncrementalUnscanned(
+            keptPlacements,
+            keptSpecs,
+            pendingItems,
+            surface,
+            reservedObstacles,
+            preferGoodsSide,
+            shared: null
+        );
+
+    public static IReadOnlyList<CounterPlacement> PlanIncrementalUnscanned(
+        IReadOnlyList<CounterPlacement> keptPlacements,
+        IReadOnlyList<CounterItemSpec> keptSpecs,
+        IReadOnlyList<CounterItemSpec> pendingItems,
+        CounterSurface surface,
+        IReadOnlyList<CounterPlacement>? reservedObstacles,
+        bool preferGoodsSide,
+        CounterScanBudget? shared
     )
     {
+        if (shared?.Exhausted == true)
+        {
+            return [];
+        }
+
         CounterItemSpec[] orderedPending = OrderPhysicalItems(pendingItems, surface.UseSoftAnchors);
         if (orderedPending.Length == 0)
         {
@@ -41,7 +65,7 @@ public static partial class CounterLayoutPlanner
             packing.Push(keptSpecs[i], keptPlacements[i]);
         }
 
-        var budget = new CounterSearchBudget(IncrementalWorkUnits);
+        var budget = new CounterSearchBudget(IncrementalWorkUnits, shared);
         var newlyPlaced = new List<CounterPlacement>(orderedPending.Length);
         for (int i = 0; i < orderedPending.Length && !budget.Exhausted; i++)
         {
@@ -52,5 +76,30 @@ public static partial class CounterLayoutPlanner
         }
 
         return newlyPlaced;
+    }
+
+    /// <summary>Tests whether each reserved item can be revealed individually.</summary>
+    public static bool CanRevealIndividually(
+        IReadOnlyList<CounterItemSpec> items,
+        CounterSurface surface,
+        IReadOnlyList<CounterPlacement> obstacles,
+        CounterScanBudget? shared
+    )
+    {
+        var packing = new CounterPackingSurface(
+            surface,
+            externalObstacles: obstacles,
+            keepFlatsVisible: true
+        );
+        foreach (CounterItemSpec item in items)
+        {
+            var budget = new CounterSearchBudget(IncrementalWorkUnits, shared);
+            if (!packing.HasRevealPosition(item, ref budget))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 }

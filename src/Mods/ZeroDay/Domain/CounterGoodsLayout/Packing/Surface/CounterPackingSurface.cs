@@ -5,17 +5,17 @@ using System.Runtime.InteropServices;
 namespace DojinshiShop.ZeroDay.Domain.CounterGoodsLayout;
 
 [StructLayout(LayoutKind.Auto)]
-internal struct CounterSearchBudget(int limit)
+internal struct CounterSearchBudget(int limit, CounterScanBudget? shared = null)
 {
     internal int Remaining { get; private set; } = limit;
 
     internal int Evaluations { get; private set; }
 
-    internal bool Exhausted => Remaining <= 0;
+    internal bool Exhausted => Remaining <= 0 || shared?.Exhausted == true;
 
     internal bool TryConsume()
     {
-        if (Remaining <= 0)
+        if (Remaining <= 0 || (shared is not null && !shared.TryEvaluate()))
         {
             return false;
         }
@@ -48,7 +48,7 @@ internal sealed partial class CounterPackingSurface
 
     private const int MaxSoftNodeProbes = 1280;
 
-    private const int DefaultDirectBudget = 2048;
+    internal const int DefaultDirectBudget = 2048;
 
     private readonly CounterSurface _surface;
 
@@ -185,6 +185,10 @@ internal sealed partial class CounterPackingSurface
         return Reserve(available, out placement);
     }
 
+    internal bool HasRevealPosition(CounterItemSpec item, ref CounterSearchBudget budget) =>
+        item.HasPhysicalDimensions
+        && FindFloor(item, onEnd: false, ref budget, firstValid: true).HasValue;
+
     internal bool TryStack(
         CounterItemSpec item,
         out CounterPlacement placement,
@@ -207,7 +211,11 @@ internal sealed partial class CounterPackingSurface
             out placement
         );
 
-    internal bool TryStandOnEnd(CounterItemSpec item, out CounterPlacement placement)
+    internal bool TryStandOnEnd(
+        CounterItemSpec item,
+        out CounterPlacement placement,
+        ref CounterSearchBudget budget
+    )
     {
         placement = default;
         if (
@@ -219,11 +227,14 @@ internal sealed partial class CounterPackingSurface
             return false;
         }
 
-        var budget = new CounterSearchBudget(DefaultDirectBudget);
         return Reserve(FindFloor(item, onEnd: true, ref budget), out placement);
     }
 
-    internal bool TryStandOnEndReserved(CounterItemSpec item, out CounterPlacement placement)
+    internal bool TryStandOnEndReserved(
+        CounterItemSpec item,
+        out CounterPlacement placement,
+        ref CounterSearchBudget budget
+    )
     {
         placement = default;
         if (
@@ -245,7 +256,6 @@ internal sealed partial class CounterPackingSurface
                     : (zone.MinY + zone.MaxY) * 0.5f;
         }
 
-        var budget = new CounterSearchBudget(DefaultDirectBudget);
         return Reserve(
             FindFloor(item, onEnd: true, ref budget, forceFront: true, minFootprintY: minReservedY),
             out placement

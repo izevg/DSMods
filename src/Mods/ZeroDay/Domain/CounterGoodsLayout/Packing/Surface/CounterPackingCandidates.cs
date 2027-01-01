@@ -167,7 +167,8 @@ internal sealed partial class CounterPackingSurface
         bool onEnd,
         ref CounterSearchBudget budget,
         bool? forceFront = null,
-        float? minFootprintY = null
+        float? minFootprintY = null,
+        bool firstValid = false
     )
     {
         if (budget.Exhausted)
@@ -193,6 +194,7 @@ internal sealed partial class CounterPackingSurface
                     front,
                     minFootprintY,
                     ref budget,
+                    firstValid,
                     out CounterPlacement found
                 )
             )
@@ -312,13 +314,22 @@ internal sealed partial class CounterPackingSurface
         bool front,
         float? minFootprintY,
         ref CounterSearchBudget budget,
+        bool firstValid,
         out CounterPlacement found
     )
     {
         FillAxisCandidates(template, kind, front);
         float halfD = template.FootprintD / 2f;
         return _surface.UseSoftAnchors
-            ? TryFindSoftFloorPosition(template, kind, minFootprintY, halfD, ref budget, out found)
+            ? TryFindSoftFloorPosition(
+                template,
+                kind,
+                minFootprintY,
+                halfD,
+                ref budget,
+                firstValid,
+                out found
+            )
             : TryFindFirstFloorPosition(
                 template,
                 kind,
@@ -335,6 +346,7 @@ internal sealed partial class CounterPackingSurface
         float? minFootprintY,
         float halfD,
         ref CounterSearchBudget budget,
+        bool firstValid,
         out CounterPlacement found
     )
     {
@@ -371,6 +383,12 @@ internal sealed partial class CounterPackingSurface
                 if (!CanPlaceFloor(candidate, kind))
                 {
                     continue;
+                }
+
+                if (firstValid)
+                {
+                    found = candidate;
+                    return true;
                 }
 
                 float score = ScoreFloorPlacement(candidate, kind);
