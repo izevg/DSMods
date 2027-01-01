@@ -9,21 +9,28 @@ using HarmonyLib;
 using Hshop.Game.Cleaning;
 using UnityEngine;
 using UnityEngine.AI;
+using Planar = System.Numerics.Vector2;
 
 namespace DojinshiShop.ZeroDay.Contexts.NpcRobotAi;
 
 internal static class RobotVacState
 {
-    private static readonly ConditionalWeakTable<RobotVac, RobotRuntime> States = new();
+    private static ConditionalWeakTable<RobotVac, RobotRuntime> s_states = new();
+
+    internal static void ResetAll() =>
+        s_states = new ConditionalWeakTable<RobotVac, RobotRuntime>();
 
     internal static bool TryGetState(RobotVac robot, out RobotRuntime state) =>
-        States.TryGetValue(robot, out state);
+        s_states.TryGetValue(robot, out state);
 
     internal static RobotRuntime GetOrCreateState(RobotVac robot) =>
-        States.GetValue(robot, static r => new RobotRuntime(RobotWorld.Current.GetCollider(r)));
+        s_states.GetValue(robot, static r => new RobotRuntime(RobotWorld.Current.GetCollider(r)));
 
-    internal static void RegisterBuilt(RobotVac robot, RobotRuntime state) =>
-        States.Add(robot, state);
+    internal static void RegisterBuilt(RobotVac robot, RobotRuntime state)
+    {
+        s_states.Remove(robot);
+        s_states.Add(robot, state);
+    }
 }
 
 internal sealed class RobotRuntime
@@ -49,13 +56,55 @@ internal sealed class RobotRuntime
 
     internal RobotProgressTracker Progress { get; } = new();
 
+    internal RobotRouteSearchBuffer RouteBuffer { get; } = new();
+
+    internal List<Planar> ReferenceWaypoints { get; } = new(16);
+
+    internal RobotRoutePlanner.RouteJob? Route { get; set; }
+
+    internal bool HasPendingRoute => Route != null;
+
+    internal RobotRouteKind RouteKind { get; set; }
+
+    internal Planar RouteGoal { get; set; }
+
+    internal float RouteThreshold { get; set; }
+
+    internal RobotDirtIndex.Snapshot? WaitingDirt { get; set; }
+
+    internal float RouteRecheckAfter { get; set; }
+
+    internal int RouteBlock { get; set; } = -1;
+
+    internal CooperativeFrameBudget.Participant BudgetParticipant { get; } = new();
+
+    internal bool DeferringForDirtRoute { get; set; }
+
+    internal bool DeferringForDetour { get; set; }
+
+    internal bool ReturnUsingAlternate { get; set; }
+
+    internal bool DetourPending =>
+        DeferringForDetour || (RouteKind == RobotRouteKind.Detour && HasPendingRoute);
+
+    internal RobotBrushApproach BrushApproach { get; } = new();
+
+    internal void CancelRoute()
+    {
+        Route = null;
+        WaitingDirt = null;
+        BudgetParticipant.Cancel();
+        DeferringForDirtRoute = false;
+        DeferringForDetour = false;
+    }
+
     internal bool JoiningFloorGrid { get; set; }
 
     internal bool RetreatingToSafePose { get; set; }
 
     internal bool DeferringForFloorBuild { get; set; }
 
-    internal bool DeferredPickJustOccurredInTick { get; set; }
+    internal bool DeferredPickJustOccurred { get; set; }
 
     internal bool ManualStartPending { get; set; }
 
@@ -201,6 +250,8 @@ internal sealed class RobotRuntime
         UpdateGridRef(ref _skipTopologyGrid, grid);
     }
 
+    internal bool HasFailedBlocks => _failedBlocks.Count > 0;
+
     internal bool IsBlockFailed(int blockId) => _failedBlocks.Contains(blockId);
 
     internal void MarkTargetBlockFailed(int revision, RobotFloorGrid? grid = null)
@@ -216,10 +267,13 @@ internal sealed class RobotRuntime
     internal void ResetOnPark(Dictionary<int, float>? robotSkip = null)
     {
         ReturnPath.Clear();
+        CancelRoute();
+        ReturnUsingAlternate = false;
+        BrushApproach.Clear();
         JoiningFloorGrid = false;
         RetreatingToSafePose = false;
         DeferringForFloorBuild = false;
-        DeferredPickJustOccurredInTick = false;
+        DeferredPickJustOccurred = false;
         ManualStartPending = false;
         ManualStartQueuedThisToggle = false;
         MidRouteDetourAttempted = false;
@@ -266,4 +320,11 @@ internal sealed class RobotRuntime
             slot = new WeakReference<RobotFloorGrid>(grid);
         }
     }
+}
+
+internal enum RobotRouteKind
+{
+    Cleaning,
+    Detour,
+    Returning,
 }

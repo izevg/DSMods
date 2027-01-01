@@ -94,10 +94,13 @@ internal static class RobotReplayFixtures
         bool buildPending = false,
         bool enforceGridEscapeInCanRoll = false,
         bool realDockLaneCheck = false,
-        Func<long>? timestamp = null
+        Func<long>? timestamp = null,
+        bool dockActive = true
     ) : IRobotWorld
     {
         public bool BuildPending { get; set; } = buildPending;
+
+        public bool DockActive { get; set; } = dockActive;
 
         public Vector3 Position { get; private set; } = initialPosition;
 
@@ -208,7 +211,7 @@ internal static class RobotReplayFixtures
             return injectedGrid.IsPointWalkable(new Planar(plan.x, plan.y));
         }
 
-        public bool IsDockActive(RobotVac robot) => true;
+        public bool IsDockActive(RobotVac robot) => DockActive;
 
         public bool CanTraverseLookahead(RobotVac robot, Vector3 from, Vector3 to, bool dockLane)
         {

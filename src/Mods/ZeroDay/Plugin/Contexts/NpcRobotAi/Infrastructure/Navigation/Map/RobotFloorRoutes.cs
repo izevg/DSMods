@@ -16,10 +16,6 @@ internal static partial class RobotFloorMap
 {
     private const float BrushRadius = 0.165f;
 
-    private static readonly RobotRouteSearchBuffer SearchBuffer = new();
-
-    private static readonly List<Planar> ScratchWaypoints = new(64);
-
     internal static bool IsPointWalkable(RobotVac robot, Vector3 worldPos)
     {
         if (!TryGetGrid(robot, out RobotFloorGrid? grid) || grid == null)
@@ -31,116 +27,166 @@ internal static partial class RobotFloorMap
         return grid.IsPointWalkable(new Planar(plan.x, plan.y));
     }
 
-    internal static bool TryPickNearestDirt(RobotVac robot, RobotRuntime state, float minDirt)
+    internal static bool TryPickNearestDirt(
+        RobotVac robot,
+        RobotRuntime state,
+        float minDirt,
+        bool fromRobotPick = false
+    )
     {
         state.CurrentMinDirt = minDirt;
         CleanSystem? clean = robot.sys;
-        DirtGrid? dirtGrid = clean != null ? clean.Grid(robot.Level) : null;
-        if (dirtGrid == null)
+        DirtGrid? dirt = clean != null ? clean.Grid(robot.Level) : null;
+        if (dirt == null)
         {
             state.DeferringForFloorBuild = false;
+            state.CancelRoute();
             state.TargetBlockId = -1;
             return false;
         }
 
         if (
-            !TryAcquireReadyGridForPick(robot, state, dirtGrid, minDirt, out RobotFloorGrid? grid)
-            || grid == null
-        )
-        {
-            return false;
-        }
-
-        state.SyncTopologyRevision(grid.Revision, robot.skip, grid);
-        Planar startPlan = GetSearchStartPlan(robot);
-        if (
-            !TrySearchNearestDirt(
+            !TryAcquireReadyGridForPick(
                 robot,
                 state,
-                grid,
-                dirtGrid,
-                startPlan,
+                dirt,
                 minDirt,
-                out DirtTargetResult target
-            )
+                fromRobotPick,
+                out RobotFloorGrid? grid
+            ) || grid is null
         )
         {
-            state.TargetBlockId = -1;
             return false;
         }
 
-        float floorY = PlanSpace.FloorY(robot.Level) + RobotDockGuard.FloorHoverOffset;
-        robot.target = PlanSpace.ToUnity(target.StandPoint.X, target.StandPoint.Y, floorY);
-        state.TargetBlockId = target.BlockId;
-        state.MidRouteDetourAttempted = false;
-        state.WipeDwellSeconds = 0f;
-
-        if (robot.mode != RobotVac.Mode.Docked)
+        state.DeferringForFloorBuild = false;
+        state.DeferredPickJustOccurred = false;
+        state.SyncTopologyRevision(grid.Revision, robot.skip, grid);
+        Planar start = GetSearchStartPlan(robot);
+        RouteStatus status = SearchDirt(
+            robot,
+            state,
+            grid,
+            dirt,
+            start,
+            minDirt,
+            onlyBlock: -1,
+            out DirtTargetResult target,
+            out IReadOnlyList<Planar> waypoints
+        );
+        if (status == RouteStatus.Found)
         {
-            ApplyPlannedCorners(robot, state, grid, startPlan, floorY, ScratchWaypoints);
+            PublishDirtRoute(robot, state, grid, start, target, waypoints, isDetour: false);
+            state.CancelRoute();
+            return true;
         }
 
-        return true;
+        if (status == RouteStatus.Pending)
+        {
+            DeferPick(robot, state, dirt, minDirt, building: false, fromRobotPick);
+        }
+        else
+        {
+            state.CancelRoute();
+            state.TargetBlockId = -1;
+        }
+
+        return false;
     }
 
     private static bool TryAcquireReadyGridForPick(
         RobotVac robot,
         RobotRuntime state,
-        DirtGrid dirtGrid,
+        DirtGrid dirt,
         float minDirt,
+        bool fromRobotPick,
         out RobotFloorGrid? grid
     )
     {
+        if (!TryGetGrid(robot, out grid, out bool building, refreshDynamic: true) || grid == null)
+        {
+            state.DeferringForFloorBuild = building;
+            if (building)
+            {
+                DeferPick(robot, state, dirt, minDirt, building: true, fromRobotPick);
+            }
+            else
+            {
+                state.CancelRoute();
+                state.TargetBlockId = -1;
+            }
+
+            return false;
+        }
+
+        return true;
+    }
+
+    private static void DeferPick(
+        RobotVac robot,
+        RobotRuntime state,
+        DirtGrid dirt,
+        float min,
+        bool building,
+        bool fromRobotPick
+    )
+    {
+        state.DeferredPickMinDirt = min;
+        state.DeferringForDirtRoute = !building;
         if (
-            TryGetGrid(
-                robot,
-                out grid,
-                out bool buildPending,
-                allowSync: false,
-                refreshDynamic: true
+            RobotVacLifetime.IsInsideTick(robot)
+            || (
+                fromRobotPick
+                && robot.mode == RobotVac.Mode.Cleaning
+                && !RobotVacLifetime.IsInsideManualToggle(robot)
             )
-            && grid != null
         )
         {
-            state.DeferringForFloorBuild = false;
-            state.DeferredPickJustOccurredInTick = false;
-            return true;
+            state.DeferredPickJustOccurred = true;
         }
 
-        if (buildPending)
+        if (
+            RobotVacLifetime.IsInsideManualToggle(robot)
+            && robot.mode == RobotVac.Mode.Docked
+            && dirt.MaxBlock >= min
+        )
         {
-            bool wasDeferring = state.DeferringForFloorBuild;
-            state.DeferringForFloorBuild = true;
-            state.DeferredPickMinDirt = wasDeferring
-                ? MathF.Min(state.DeferredPickMinDirt, minDirt)
-                : minDirt;
-            if (RobotVacLifetime.IsInsideTick(robot))
-            {
-                state.DeferredPickJustOccurredInTick = true;
-            }
-
-            if (
-                RobotVacLifetime.IsInsideManualToggle(robot)
-                && robot.mode == RobotVac.Mode.Docked
-                && dirtGrid.MaxBlock >= minDirt
-            )
-            {
-                state.ManualStartPending = true;
-                state.ManualStartQueuedThisToggle = true;
-            }
-            else if (robot.mode == RobotVac.Mode.Docked && !state.ManualStartPending)
-            {
-                robot.lookT = 0f;
-            }
+            state.ManualStartPending = true;
+            state.ManualStartQueuedThisToggle = true;
         }
-        else
+        else if (building && robot.mode == RobotVac.Mode.Docked && !state.ManualStartPending)
         {
-            state.DeferringForFloorBuild = false;
-            state.DeferredPickJustOccurredInTick = false;
-            state.TargetBlockId = -1;
+            robot.lookT = 0f;
+        }
+    }
+
+    private static void PublishDirtRoute(
+        RobotVac robot,
+        RobotRuntime state,
+        RobotFloorGrid grid,
+        Planar start,
+        DirtTargetResult target,
+        IReadOnlyList<Planar> waypoints,
+        bool isDetour
+    )
+    {
+        float floorY = PlanSpace.FloorY(robot.Level) + RobotDockGuard.FloorHoverOffset;
+        robot.target = PlanSpace.ToUnity(target.StandPoint.X, target.StandPoint.Y, floorY);
+        state.TargetBlockId = target.BlockId;
+        if (!NpcRobotAiModule.CooperativeDirtRouting || state.BrushApproach.Select(target))
+        {
+            if (!isDetour)
+            {
+                state.MidRouteDetourAttempted = false;
+            }
+
+            state.WipeDwellSeconds = 0f;
         }
 
-        return false;
+        if (robot.mode != RobotVac.Mode.Docked)
+        {
+            ApplyPlannedCorners(robot, state, grid, start, floorY, waypoints);
+        }
     }
 
     private static Planar GetSearchStartPlan(RobotVac robot)
@@ -153,40 +199,244 @@ internal static partial class RobotFloorMap
         return new Planar(startPlanUnity.x, startPlanUnity.y);
     }
 
-    private static bool TrySearchNearestDirt(
+    private static RouteStatus SearchDirt(
         RobotVac robot,
         RobotRuntime state,
         RobotFloorGrid grid,
-        DirtGrid dirtGrid,
-        Planar startPlan,
-        float minDirt,
-        out DirtTargetResult target
+        DirtGrid source,
+        Planar start,
+        float min,
+        int onlyBlock,
+        out DirtTargetResult target,
+        out IReadOnlyList<Planar> waypoints
     )
     {
+        if (!NpcRobotAiModule.CooperativeDirtRouting)
+        {
+            return SearchDirtReference(
+                robot,
+                state,
+                grid,
+                source,
+                start,
+                min,
+                onlyBlock,
+                out target,
+                out waypoints
+            );
+        }
+
+        RouteStatus status = SearchIndexedDirt(robot, state, grid, source, start, min, onlyBlock);
+        if (status == RouteStatus.Found)
+        {
+            target = state.Route!.Target;
+            waypoints = state.Route.Waypoints;
+        }
+        else
+        {
+            target = default;
+            waypoints = Array.Empty<Planar>();
+        }
+
+        return status;
+    }
+
+    private static RouteStatus SearchDirtReference(
+        RobotVac robot,
+        RobotRuntime state,
+        RobotFloorGrid grid,
+        DirtGrid source,
+        Planar start,
+        float min,
+        int onlyBlock,
+        out DirtTargetResult target,
+        out IReadOnlyList<Planar> waypoints
+    )
+    {
+        state.CancelRoute();
+        var dirt = new DirtGridSnapshot(source.dirt, source.floor, source.BlocksW, source.BlocksH);
+        List<Planar> output = state.ReferenceWaypoints;
         float now = RobotWorld.Current.TimeSeconds;
-        var snapshot = new DirtGridSnapshot(
-            dirtGrid.dirt,
-            dirtGrid.floor,
-            dirtGrid.BlocksW,
-            dirtGrid.BlocksH
-        );
-        var request = new DirtSearchRequest(
-            startPlan,
-            minDirt,
+        var search = new DirtSearchRequest(
+            start,
+            min,
             blockId => IsBlockSkipped(robot, state, blockId, now),
             startSnapRadius: robot.mode == RobotVac.Mode.Docked ? 0.45f : 0.65f,
             brushRadius: BrushRadius
         );
+        bool found =
+            onlyBlock < 0
+                ? RobotRoutePlanner.TryFindNearestDirt(
+                    grid,
+                    state.RouteBuffer,
+                    dirt,
+                    in search,
+                    output,
+                    out target
+                )
+                : RobotRoutePlanner.TryFindDetourToBlock(
+                    grid,
+                    state.RouteBuffer,
+                    dirt,
+                    onlyBlock,
+                    start,
+                    output,
+                    out target
+                );
+        waypoints = output;
+        return found ? RouteStatus.Found : RouteStatus.NoRoute;
+    }
 
-        ScratchWaypoints.Clear();
-        return RobotRoutePlanner.TryFindNearestDirt(
-            grid,
-            SearchBuffer,
-            snapshot,
-            in request,
-            ScratchWaypoints,
-            out target
+    private static RouteStatus SearchIndexedDirt(
+        RobotVac robot,
+        RobotRuntime state,
+        RobotFloorGrid grid,
+        DirtGrid source,
+        Planar start,
+        float min,
+        int onlyBlock
+    )
+    {
+        if (!state.BrushApproach.Matches(grid))
+        {
+            state.BrushApproach.Sync(grid);
+            state.WaitingDirt = null;
+        }
+
+        RobotRouteKind kind = onlyBlock < 0 ? RobotRouteKind.Cleaning : RobotRouteKind.Detour;
+        IRobotWorld world = RobotWorld.Current;
+        float now = world.TimeSeconds;
+        CooperativeFrameBudget? budget =
+            robot.sys != null ? GetOrCreateOwner(robot.sys).Budget : null;
+        if (budget is null)
+        {
+            return RouteStatus.NoRoute;
+        }
+
+        RobotDirtIndex.Snapshot? snapshot = TryAcquireDirtSnapshot(
+            budget,
+            state,
+            source,
+            world.FrameCount,
+            kind
         );
+        if (
+            snapshot is null
+            || (
+                onlyBlock < 0
+                && ReferenceEquals(state.WaitingDirt, snapshot)
+                && now < state.BrushApproach.NextAttempt
+            )
+        )
+        {
+            return RouteStatus.Pending;
+        }
+
+        state.WaitingDirt = null;
+        PrepareDirtRoute(robot, state, grid, source, start, min, onlyBlock, kind, snapshot, now);
+
+        RouteStatus status = RunSlice(budget, state, kind != RobotRouteKind.Cleaning);
+        if (
+            onlyBlock < 0
+            && status == RouteStatus.Found
+            && IsBlockSkipped(robot, state, state.Route!.Target.BlockId, now)
+        )
+        {
+            state.CancelRoute();
+            return RouteStatus.Pending;
+        }
+
+        if (onlyBlock < 0 && status == RouteStatus.NoRoute && state.BrushApproach.NextAttempt > now)
+        {
+            state.Route = null;
+            state.WaitingDirt = snapshot;
+            return RouteStatus.Pending;
+        }
+
+        return status;
+    }
+
+    private static RobotDirtIndex.Snapshot? TryAcquireDirtSnapshot(
+        CooperativeFrameBudget budget,
+        RobotRuntime state,
+        DirtGrid source,
+        int frame,
+        RobotRouteKind kind
+    )
+    {
+        if (RobotDirtSource.TryReadCached(source, frame, out RobotDirtIndex.Snapshot? snapshot))
+        {
+            state.DeferringForDetour = false;
+            return snapshot;
+        }
+
+        if (!budget.CanAcquireWork(frame, state.BudgetParticipant, state.Route))
+        {
+            budget.DeferWork(frame, state.BudgetParticipant);
+            if (kind == RobotRouteKind.Detour)
+            {
+                state.DeferringForDetour = true;
+            }
+
+            return null;
+        }
+
+        state.DeferringForDetour = false;
+        return RobotDirtSource.For(source).Read(frame);
+    }
+
+    private static void PrepareDirtRoute(
+        RobotVac robot,
+        RobotRuntime state,
+        RobotFloorGrid grid,
+        DirtGrid source,
+        Planar start,
+        float min,
+        int onlyBlock,
+        RobotRouteKind kind,
+        RobotDirtIndex.Snapshot snapshot,
+        float now
+    )
+    {
+        if (
+            state.Route == null
+            || state.RouteKind != kind
+            || state.RouteBlock != onlyBlock
+            || state.RouteThreshold != min
+            || state.RouteRecheckAfter <= now
+            || !state.Route.Matches(grid, start)
+            || !state.Route.TryUpdateDirt(snapshot)
+        )
+        {
+            var request = new DirtSearchRequest(
+                start,
+                min,
+                onlyBlock < 0 && (state.HasFailedBlocks || robot.skip is { Count: > 0 })
+                    ? blockId => IsBlockSkipped(robot, state, blockId, now)
+                    : null,
+                startSnapRadius: robot.mode == RobotVac.Mode.Docked ? 0.45f : 0.65f,
+                brushRadius: BrushRadius
+            );
+            state.Route = new RobotRoutePlanner.RouteJob(
+                grid,
+                state.RouteBuffer,
+                snapshot,
+                in request,
+                (block, cell) =>
+                    state.BrushApproach.HasCooldown
+                    && state.BrushApproach.IsDeferred(
+                        block,
+                        cell,
+                        RobotWorld.Current.TimeSeconds,
+                        BlockDirt(source, block)
+                    ),
+                onlyBlock
+            );
+            state.RouteKind = kind;
+            state.RouteBlock = onlyBlock;
+            state.RouteThreshold = min;
+            state.RouteRecheckAfter = EarlierExclusionEnds(robot, state, now);
+        }
     }
 
     internal static bool TryRerouteCleaningDetour(
@@ -212,27 +462,60 @@ internal static partial class RobotFloorMap
             return false;
         }
 
-        if (!PrepareDetourGrid(robot, state, grid, currentPos, blockedGoal, allowTransientMark))
+        if (
+            !state.DetourPending
+            && !PrepareDetourGrid(robot, state, grid, currentPos, blockedGoal, allowTransientMark)
+        )
         {
             return false;
         }
 
-        Vector2 startU = PlanSpace.FromUnity(currentPos);
-        var startPlan = new Planar(startU.x, startU.y);
+        return ContinueDetour(robot, state, grid, currentPos);
+    }
+
+    private static bool ContinueDetour(
+        RobotVac robot,
+        RobotRuntime state,
+        RobotFloorGrid grid,
+        Vector3 position
+    )
+    {
+        DirtGrid? dirt = robot.sys != null ? robot.sys.Grid(robot.Level) : null;
+        if (dirt == null || state.TargetBlockId < 0)
+        {
+            return false;
+        }
+
+        Vector2 startU = PlanSpace.FromUnity(position);
+        var start = new Planar(startU.x, startU.y);
+        RouteStatus status = SearchDirt(
+            robot,
+            state,
+            grid,
+            dirt,
+            start,
+            0f,
+            state.TargetBlockId,
+            out DirtTargetResult target,
+            out IReadOnlyList<Planar> waypoints
+        );
+        if (status == RouteStatus.Pending)
+        {
+            return true;
+        }
+
         float floorY = PlanSpace.FloorY(robot.Level) + RobotDockGuard.FloorHoverOffset;
-        if (!TryComputeBlockDetour(robot, state, grid, startPlan, floorY, out Vector3 nextTarget))
+        bool found =
+            status == RouteStatus.Found
+            && waypoints.Count > 0
+            && CanRollFirstDetourStep(robot, grid, position, start, floorY, waypoints[0]);
+        if (found)
         {
-            return false;
+            PublishDirtRoute(robot, state, grid, start, target, waypoints, isDetour: true);
         }
 
-        if (!CanRollFirstDetourStep(robot, grid, currentPos, startPlan, floorY))
-        {
-            return false;
-        }
-
-        robot.target = nextTarget;
-        ApplyPlannedCorners(robot, state, grid, startPlan, floorY, ScratchWaypoints);
-        return true;
+        state.CancelRoute();
+        return found;
     }
 
     private static bool PrepareDetourGrid(
@@ -272,65 +555,16 @@ internal static partial class RobotFloorMap
         return true;
     }
 
-    private static bool TryComputeBlockDetour(
-        RobotVac robot,
-        RobotRuntime state,
-        RobotFloorGrid grid,
-        Planar startPlan,
-        float floorY,
-        out Vector3 nextTargetWorld
-    )
-    {
-        nextTargetWorld = robot.target;
-        CleanSystem? clean = robot.sys;
-        DirtGrid? dirtGrid = clean != null ? clean.Grid(robot.Level) : null;
-        if (dirtGrid == null || state.TargetBlockId < 0)
-        {
-            return false;
-        }
-
-        ScratchWaypoints.Clear();
-        var snapshot = new DirtGridSnapshot(
-            dirtGrid.dirt,
-            dirtGrid.floor,
-            dirtGrid.BlocksW,
-            dirtGrid.BlocksH
-        );
-        if (
-            !RobotRoutePlanner.TryFindDetourToBlock(
-                grid,
-                SearchBuffer,
-                snapshot,
-                state.TargetBlockId,
-                startPlan,
-                ScratchWaypoints,
-                out DirtTargetResult detour,
-                startSnapRadius: 0.65f,
-                brushRadius: BrushRadius
-            )
-            || ScratchWaypoints.Count == 0
-        )
-        {
-            return false;
-        }
-
-        nextTargetWorld = PlanSpace.ToUnity(detour.StandPoint.X, detour.StandPoint.Y, floorY);
-        return true;
-    }
-
     private static bool CanRollFirstDetourStep(
         RobotVac robot,
         RobotFloorGrid grid,
         Vector3 currentPos,
         Planar startPlan,
-        float floorY
+        float floorY,
+        Planar waypoint
     )
     {
-        Vector3 firstCorner = PlanSpace.ToUnity(
-            ScratchWaypoints[0].X,
-            ScratchWaypoints[0].Y,
-            floorY
-        );
+        Vector3 firstCorner = PlanSpace.ToUnity(waypoint.X, waypoint.Y, floorY);
         bool joining = !grid.IsPointWalkable(startPlan);
         Vector3 probeStep = firstCorner;
         Vector3 toFirst = firstCorner - currentPos;
@@ -359,7 +593,17 @@ internal static partial class RobotFloorMap
         Vector3 toWorld,
         float startSnapRadius = 0.65f,
         float goalSnapRadius = 0.20f
-    ) => TryPlanPath(robot, state, fromWorld, toWorld, out _, startSnapRadius, goalSnapRadius);
+    ) =>
+        TryPlanPath(
+            robot,
+            state,
+            fromWorld,
+            toWorld,
+            out _,
+            startSnapRadius,
+            goalSnapRadius,
+            cooperative: false
+        );
 
     internal static bool TryPlanPath(
         RobotVac robot,
@@ -368,7 +612,8 @@ internal static partial class RobotFloorMap
         Vector3 toWorld,
         out bool buildPending,
         float startSnapRadius = 0.65f,
-        float goalSnapRadius = 0.20f
+        float goalSnapRadius = 0.20f,
+        bool cooperative = true
     )
     {
         if (
@@ -390,26 +635,137 @@ internal static partial class RobotFloorMap
         var fromPlan = new Planar(fromU.x, fromU.y);
         var toPlan = new Planar(toU.x, toU.y);
 
-        ScratchWaypoints.Clear();
-        if (
-            !RobotRoutePlanner.TryFindPath(
+        if (!cooperative || !NpcRobotAiModule.CooperativeDirtRouting)
+        {
+            state.CancelRoute();
+            List<Planar> waypoints = state.ReferenceWaypoints;
+            bool found = RobotRoutePlanner.TryFindPath(
                 grid,
-                SearchBuffer,
+                state.RouteBuffer,
                 fromPlan,
                 toPlan,
-                ScratchWaypoints,
+                waypoints,
                 out _,
                 startSnapRadius,
                 goalSnapRadius
-            )
+            );
+            if (found)
+            {
+                ApplyPlannedCorners(
+                    robot,
+                    state,
+                    grid,
+                    fromPlan,
+                    PlanSpace.FloorY(robot.Level) + RobotDockGuard.FloorHoverOffset,
+                    waypoints
+                );
+            }
+
+            return found;
+        }
+
+        return PlanCooperativePath(
+            robot,
+            state,
+            grid,
+            fromPlan,
+            toPlan,
+            startSnapRadius,
+            goalSnapRadius,
+            out buildPending
+        );
+    }
+
+    private static bool PlanCooperativePath(
+        RobotVac robot,
+        RobotRuntime state,
+        RobotFloorGrid grid,
+        Planar start,
+        Planar goal,
+        float startSnapRadius,
+        float goalSnapRadius,
+        out bool pending
+    )
+    {
+        state.SyncTopologyRevision(grid.Revision, robot.skip, grid);
+        if (
+            state.RouteKind != RobotRouteKind.Returning
+            || state.Route == null
+            || !state.Route.Matches(grid, start)
+            || state.RouteGoal != goal
         )
+        {
+            state.Route = new RobotRoutePlanner.RouteJob(
+                grid,
+                state.RouteBuffer,
+                start,
+                goal,
+                startSnapRadius,
+                goalSnapRadius
+            );
+            state.RouteKind = RobotRouteKind.Returning;
+            state.RouteGoal = goal;
+        }
+
+        CooperativeFrameBudget? budget =
+            robot.sys != null ? GetOrCreateOwner(robot.sys).Budget : null;
+        RouteStatus status = RunSlice(budget, state, priority: true);
+        pending = status == RouteStatus.Pending;
+        if (pending)
         {
             return false;
         }
 
-        float floorY = PlanSpace.FloorY(robot.Level) + RobotDockGuard.FloorHoverOffset;
-        ApplyPlannedCorners(robot, state, grid, fromPlan, floorY, ScratchWaypoints);
-        return true;
+        if (status == RouteStatus.Found)
+        {
+            ApplyPlannedCorners(
+                robot,
+                state,
+                grid,
+                start,
+                PlanSpace.FloorY(robot.Level) + RobotDockGuard.FloorHoverOffset,
+                state.Route.Waypoints
+            );
+        }
+
+        state.CancelRoute();
+        return status == RouteStatus.Found;
+    }
+
+    private static RouteStatus RunSlice(
+        CooperativeFrameBudget? budget,
+        RobotRuntime state,
+        bool priority
+    )
+    {
+        IRobotWorld world = RobotWorld.Current;
+        int frame = world.FrameCount;
+        RobotRoutePlanner.RouteJob route = state.Route!;
+        RouteStatus status = route.Step(0);
+        if (budget is null)
+        {
+            return route.Step(int.MaxValue);
+        }
+
+        if (status == RouteStatus.Pending)
+        {
+            double granted = budget.AcquireWork(frame, state.BudgetParticipant, route, priority);
+            if (granted > 0.0)
+            {
+                long start = world.GetTimestamp();
+                double elapsed;
+                do
+                {
+                    status = route.Step(32);
+                    elapsed = (world.GetTimestamp() - start) * 1000.0 / Stopwatch.Frequency;
+                } while (status == RouteStatus.Pending && elapsed < granted);
+
+                budget.RecordElapsed(elapsed);
+            }
+        }
+
+        budget.TrackWork(state.BudgetParticipant, status == RouteStatus.Pending);
+        return status;
     }
 
     internal static bool TryRecoverInvalidPose(
@@ -435,10 +791,14 @@ internal static partial class RobotFloorMap
 
         Vector2 invalidU = PlanSpace.FromUnity(invalidWorld);
         Vector2 exitU = PlanSpace.FromUnity(RobotWorld.Current.GetExitPoint(robot));
+        RobotRouteSearchBuffer buffer =
+            RobotVacState.TryGetState(robot, out RobotRuntime state) && !state.HasPendingRoute
+                ? state.RouteBuffer
+                : new RobotRouteSearchBuffer();
         if (
             !RobotRoutePlanner.TryFindNearestConnectedWalkable(
                 grid,
-                SearchBuffer,
+                buffer,
                 new Planar(invalidU.x, invalidU.y),
                 new Planar(exitU.x, exitU.y),
                 out Planar safePlan
@@ -479,12 +839,19 @@ internal static partial class RobotFloorMap
     {
         CleanSystem? clean = robot.sys;
         DirtGrid? dirtGrid = clean != null ? clean.Grid(robot.Level) : null;
-        if (dirtGrid == null)
-        {
-            return false;
-        }
+        return dirtGrid != null
+            && HasCleanableDirtAt(dirtGrid, RobotWorld.Current.GetPosition(robot), minDirt);
+    }
 
-        Vector2 pos = PlanSpace.FromUnity(RobotWorld.Current.GetPosition(robot));
+    private static bool HasCleanableDirtAt(
+        DirtGrid dirtGrid,
+        Vector3 position,
+        float minDirt,
+        int block = -1,
+        RobotFloorGrid? floor = null
+    )
+    {
+        Vector2 pos = PlanSpace.FromUnity(position);
         int minCx = Math.Max(
             0,
             (int)MathF.Floor((pos.x - BrushRadius - dirtGrid.x0) / DirtGrid.Cell)
@@ -523,7 +890,17 @@ internal static partial class RobotFloorMap
                 }
 
                 float dx = dirtGrid.CentreX(cx) - pos.x;
-                if (dx * dx + dySq <= radiusSq)
+                if (
+                    dx * dx + dySq <= radiusSq
+                    && (block < 0 || (cy / 4) * dirtGrid.BlocksW + cx / 4 == block)
+                    && (
+                        floor is null
+                        || (
+                            floor.TryCellOf(pos.x, pos.y, out int sx, out int sy)
+                            && floor.HasUnobstructedBrushLine(sx, sy, cx, cy)
+                        )
+                    )
+                )
                 {
                     return true;
                 }
@@ -531,6 +908,68 @@ internal static partial class RobotFloorMap
         }
 
         return false;
+    }
+
+    internal static bool WantsPreciseApproach(
+        RobotVac robot,
+        RobotRuntime state,
+        Vector3 position,
+        Vector3 goal
+    )
+    {
+        CleanSystem? clean = robot.sys;
+        DirtGrid? dirt = clean != null ? clean.Grid(robot.Level) : null;
+        if (
+            !state.BrushApproach.HasTarget
+            || dirt == null
+            || state.TargetBlockId < 0
+            || !TryGetGrid(robot, out RobotFloorGrid? grid)
+            || grid == null
+            || !state.BrushApproach.Matches(grid)
+        )
+        {
+            return false;
+        }
+
+        state.BrushApproach.ObserveWipe(BlockDirt(dirt, state.TargetBlockId));
+        bool hasDirtAtCenter = HasCleanableDirtAt(
+            dirt,
+            goal,
+            state.CurrentMinDirt,
+            state.TargetBlockId,
+            grid
+        );
+        return hasDirtAtCenter
+            && (
+                state.BrushApproach.Refining
+                || !HasCleanableDirtAt(
+                    dirt,
+                    position,
+                    state.CurrentMinDirt,
+                    state.TargetBlockId,
+                    grid
+                )
+            );
+    }
+
+    private static float BlockDirt(DirtGrid grid, int block)
+    {
+        int x0 = block % grid.BlocksW * 4;
+        int y0 = block / grid.BlocksW * 4;
+        float total = 0;
+        for (int y = y0; y < Math.Min(grid.h, y0 + 4); y++)
+        {
+            for (int x = x0; x < Math.Min(grid.w, x0 + 4); x++)
+            {
+                int cell = y * grid.w + x;
+                if (grid.floor[cell])
+                {
+                    total += grid.dirt[cell];
+                }
+            }
+        }
+
+        return total;
     }
 
     internal static int GetRevision(RobotVac robot) =>
@@ -548,6 +987,24 @@ internal static partial class RobotFloorMap
         {
             grid.MarkWalkableBlocked(cx, cy);
         }
+    }
+
+    private static float EarlierExclusionEnds(RobotVac robot, RobotRuntime state, float now)
+    {
+        float deadline = state.BrushApproach.NextAttempt;
+        float earliest = deadline > now ? deadline : float.PositiveInfinity;
+        if (robot.skip != null)
+        {
+            foreach (float expiry in robot.skip.Values)
+            {
+                if (expiry > now)
+                {
+                    earliest = MathF.Min(earliest, expiry);
+                }
+            }
+        }
+
+        return earliest;
     }
 
     private static bool IsBlockSkipped(RobotVac robot, RobotRuntime state, int blockId, float now)
@@ -568,7 +1025,7 @@ internal static partial class RobotFloorMap
         RobotFloorGrid grid,
         Planar startPlan,
         float floorY,
-        List<Planar> waypoints
+        IReadOnlyList<Planar> waypoints
     )
     {
         robot.corners.Clear();

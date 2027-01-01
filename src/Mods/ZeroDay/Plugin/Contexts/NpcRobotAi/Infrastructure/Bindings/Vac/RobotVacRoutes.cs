@@ -23,28 +23,37 @@ internal static class RobotVacRoutes
 
         RobotRuntime state = RobotVacState.GetOrCreateState(__instance);
         if (
-            RobotVacLifetime.IsInsideTick(__instance)
-            && state.DeferredPickJustOccurredInTick
-            && state.DeferringForFloorBuild
+            state.DeferredPickJustOccurred
+            && (state.DeferringForFloorBuild || state.DeferringForDirtRoute)
+            && !RobotVacLifetime.IsInsideManualToggle(__instance)
             && __instance.mode == RobotVac.Mode.Cleaning
             && __instance.runTime <= RobotVac.MaxRun
             && RobotWorld.Current.IsDockActive(__instance)
         )
         {
-            state.DeferredPickJustOccurredInTick = false;
+            state.DeferredPickJustOccurred = false;
             __instance.corners.Clear();
             __instance.corner = 0;
             return false;
         }
 
-        state.DeferredPickJustOccurredInTick = false;
+        state.DeferredPickJustOccurred = false;
         state.DeferringForFloorBuild = false;
         state.ManualStartPending = false;
         state.TargetBlockId = -1;
-        if (
-            __instance.mode
-            is not (RobotVac.Mode.Docked or RobotVac.Mode.Returning or RobotVac.Mode.Docking)
-        )
+        if (__instance.mode is RobotVac.Mode.Returning or RobotVac.Mode.Docking)
+        {
+            if (state.RouteKind != RobotRouteKind.Returning || !state.HasPendingRoute)
+            {
+                state.CancelRoute();
+            }
+
+            return false;
+        }
+
+        state.CancelRoute();
+        state.BrushApproach.Clear();
+        if (__instance.mode != RobotVac.Mode.Docked)
         {
             state.Progress.ResetReturnEpisode();
             RobotReturn.Repath(__instance, state);
@@ -65,9 +74,12 @@ internal static class RobotVacRoutes
             return true;
         }
 
-        __result =
-            RobotVacState.TryGetState(__instance, out RobotRuntime state)
-            && RobotDrive.Advance(__instance, state, dt, reverse);
+        __result = RobotDrive.Advance(
+            __instance,
+            RobotVacState.GetOrCreateState(__instance),
+            dt,
+            reverse
+        );
         return false;
     }
 
@@ -101,7 +113,7 @@ internal static class RobotVacRoutes
         }
 
         RobotRuntime state = RobotVacState.GetOrCreateState(__instance);
-        __result = RobotFloorMap.TryPickNearestDirt(__instance, state, min);
+        __result = RobotFloorMap.TryPickNearestDirt(__instance, state, min, fromRobotPick: true);
         return false;
     }
 

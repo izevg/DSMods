@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Numerics;
 
 namespace DojinshiShop.ZeroDay.Domain.NpcRobotAi;
@@ -56,7 +57,12 @@ public sealed class RobotFloorGrid
 
     public int CellCount => _walkable.Length;
 
+    private readonly Dictionary<long, bool> _brushLines = new();
+    private const int MaxCachedBrushLines = 8192;
+
     public int Revision { get; private set; }
+
+    public int TransientEpoch { get; private set; }
 
     public float CentreX(int cx) => OriginX + (cx + 0.5f) * CellSize;
 
@@ -90,6 +96,7 @@ public sealed class RobotFloorGrid
 
     public void BeginStaticBuild()
     {
+        _brushLines.Clear();
         Array.Clear(_floorSupport, 0, _floorSupport.Length);
         Array.Clear(_staticSolid, 0, _staticSolid.Length);
         Array.Clear(_staticWalkable, 0, _staticWalkable.Length);
@@ -153,6 +160,7 @@ public sealed class RobotFloorGrid
 
     public void BeginDynamicOverlay()
     {
+        _brushLines.Clear();
         Array.Copy(_staticSolid, _solid, _solid.Length);
         Array.Copy(_staticWalkable, _walkable, _walkable.Length);
         Revision++;
@@ -163,6 +171,11 @@ public sealed class RobotFloorGrid
 
     public void MarkObstacleRect(float x0, float y0, float x1, float y1, float erodeRadius)
     {
+        if (_brushLines.Count > 0)
+        {
+            _brushLines.Clear();
+        }
+
         float minX = MathF.Min(x0, x1);
         float maxX = MathF.Max(x0, x1);
         float minY = MathF.Min(y0, y1);
@@ -205,9 +218,10 @@ public sealed class RobotFloorGrid
 
     public void MarkWalkableBlocked(int cx, int cy)
     {
-        if (InBounds(cx, cy))
+        if (IsWalkable(cx, cy))
         {
             _walkable[Index(cx, cy)] = false;
+            TransientEpoch++;
         }
     }
 
@@ -259,6 +273,12 @@ public sealed class RobotFloorGrid
 
     public bool CanTraverseSegment(Vector2 from, Vector2 to)
     {
+        SegmentTrace trace = BeginSegment(from, to);
+        return trace.Step(int.MaxValue) == RouteStatus.Found;
+    }
+
+    internal SegmentTrace BeginSegment(Vector2 from, Vector2 to)
+    {
         if (
             !TryCellOf(from.X, from.Y, out int x0, out int y0)
             || !TryCellOf(to.X, to.Y, out int x1, out int y1)
@@ -266,15 +286,27 @@ public sealed class RobotFloorGrid
             || !IsWalkable(x1, y1)
         )
         {
-            return false;
+            return default;
         }
 
-        if (x0 == x1 && y0 == y1)
+        return new SegmentTrace(this, from, to, x0, y0, x1, y1, requireWalkable: true);
+    }
+
+    internal bool HasCachedBrushLine(int fromX, int fromY, int toX, int toY)
+    {
+        long key = ((long)Index(fromX, fromY) << 32) | (uint)Index(toX, toY);
+        if (_brushLines.TryGetValue(key, out bool visible))
         {
-            return true;
+            return visible;
         }
 
-        return TraverseSupercover(from, to, x0, y0, x1, y1, requireWalkable: true);
+        visible = HasUnobstructedBrushLine(fromX, fromY, toX, toY);
+        if (_brushLines.Count < MaxCachedBrushLines)
+        {
+            _brushLines.Add(key, visible);
+        }
+
+        return visible;
     }
 
     public bool HasUnobstructedBrushLine(int fromCx, int fromCy, int toCx, int toCy)
@@ -407,55 +439,112 @@ public sealed class RobotFloorGrid
         bool requireWalkable
     )
     {
-        float dx = to.X - from.X;
-        float dy = to.Y - from.Y;
-        int stepX = dx > 0f ? 1 : (dx < 0f ? -1 : 0);
-        int stepY = dy > 0f ? 1 : (dy < 0f ? -1 : 0);
+        var trace = new SegmentTrace(this, from, to, x, y, x1, y1, requireWalkable);
+        return trace.Step(int.MaxValue) == RouteStatus.Found;
+    }
 
-        float tDeltaX = stepX != 0 ? CellSize / MathF.Abs(dx) : float.PositiveInfinity;
-        float tDeltaY = stepY != 0 ? CellSize / MathF.Abs(dy) : float.PositiveInfinity;
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Auto)]
+    internal struct SegmentTrace
+    {
+        private readonly RobotFloorGrid? _grid;
+        private readonly int _endX;
+        private readonly int _endY;
+        private readonly int _stepX;
+        private readonly int _stepY;
+        private readonly float _deltaX;
+        private readonly float _deltaY;
+        private readonly bool _requireWalkable;
+        private int _x;
+        private int _y;
+        private int _remaining;
+        private float _maxX;
+        private float _maxY;
 
-        float nextBoundaryX = OriginX + (stepX > 0 ? x + 1 : x) * CellSize;
-        float nextBoundaryY = OriginY + (stepY > 0 ? y + 1 : y) * CellSize;
-        float tMaxX = stepX != 0 ? (nextBoundaryX - from.X) / dx : float.PositiveInfinity;
-        float tMaxY = stepY != 0 ? (nextBoundaryY - from.Y) / dy : float.PositiveInfinity;
-
-        int maxSteps = Math.Abs(x1 - x) + Math.Abs(y1 - y) + 2;
-        for (int step = 0; step < maxSteps && (x != x1 || y != y1); step++)
+        internal SegmentTrace(
+            RobotFloorGrid grid,
+            Vector2 from,
+            Vector2 to,
+            int x,
+            int y,
+            int endX,
+            int endY,
+            bool requireWalkable
+        )
         {
-            if (MathF.Abs(tMaxX - tMaxY) <= 1e-5f)
+            _grid = grid;
+            _x = x;
+            _y = y;
+            _endX = endX;
+            _endY = endY;
+            _requireWalkable = requireWalkable;
+            _remaining = Math.Abs(endX - x) + Math.Abs(endY - y) + 2;
+            float dx = to.X - from.X;
+            float dy = to.Y - from.Y;
+            _stepX = dx > 0f ? 1 : (dx < 0f ? -1 : 0);
+            _stepY = dy > 0f ? 1 : (dy < 0f ? -1 : 0);
+            _deltaX = _stepX != 0 ? grid.CellSize / MathF.Abs(dx) : float.PositiveInfinity;
+            _deltaY = _stepY != 0 ? grid.CellSize / MathF.Abs(dy) : float.PositiveInfinity;
+            float boundaryX = grid.OriginX + (_stepX > 0 ? x + 1 : x) * grid.CellSize;
+            float boundaryY = grid.OriginY + (_stepY > 0 ? y + 1 : y) * grid.CellSize;
+            _maxX = _stepX != 0 ? (boundaryX - from.X) / dx : float.PositiveInfinity;
+            _maxY = _stepY != 0 ? (boundaryY - from.Y) / dy : float.PositiveInfinity;
+        }
+
+        internal RouteStatus Step(int count)
+        {
+            if (_grid is null)
+            {
+                return RouteStatus.NoRoute;
+            }
+
+            while (_remaining > 0 && count > 0 && (_x != _endX || _y != _endY))
+            {
+                _remaining--;
+                count--;
+                if (!MoveNext(_grid) || !_grid.CellPasses(_x, _y, _requireWalkable))
+                {
+                    return RouteStatus.NoRoute;
+                }
+            }
+
+            if (_x == _endX && _y == _endY)
+            {
+                return RouteStatus.Found;
+            }
+
+            return _remaining > 0 ? RouteStatus.Pending : RouteStatus.NoRoute;
+        }
+
+        private bool MoveNext(RobotFloorGrid grid)
+        {
+            if (MathF.Abs(_maxX - _maxY) <= 1e-5f)
             {
                 if (
-                    !CellPasses(x + stepX, y, requireWalkable)
-                    || !CellPasses(x, y + stepY, requireWalkable)
+                    !grid.CellPasses(_x + _stepX, _y, _requireWalkable)
+                    || !grid.CellPasses(_x, _y + _stepY, _requireWalkable)
                 )
                 {
                     return false;
                 }
 
-                x += stepX;
-                y += stepY;
-                tMaxX += tDeltaX;
-                tMaxY += tDeltaY;
+                _x += _stepX;
+                _y += _stepY;
+                _maxX += _deltaX;
+                _maxY += _deltaY;
             }
-            else if (tMaxX < tMaxY)
+            else if (_maxX < _maxY)
             {
-                x += stepX;
-                tMaxX += tDeltaX;
+                _x += _stepX;
+                _maxX += _deltaX;
             }
             else
             {
-                y += stepY;
-                tMaxY += tDeltaY;
+                _y += _stepY;
+                _maxY += _deltaY;
             }
 
-            if (!CellPasses(x, y, requireWalkable))
-            {
-                return false;
-            }
+            return true;
         }
-
-        return x == x1 && y == y1;
     }
 
     private bool CellPasses(int cx, int cy, bool requireWalkable) =>

@@ -24,6 +24,8 @@ internal static partial class RobotFloorMap
     {
         s_ownerCaches = new ConditionalWeakTable<CleanSystem, OwnerCache>();
         TrackedOwners.Clear();
+        RobotDirtSource.Reset();
+        RobotVacState.ResetAll();
     }
 
     internal static void EvictOwner(CleanSystem? clean)
@@ -42,6 +44,21 @@ internal static partial class RobotFloorMap
             )
             {
                 TrackedOwners.RemoveAt(i);
+            }
+        }
+    }
+
+    internal static void MarkObstacleDirty(Component? component = null, bool recollect = false)
+    {
+        foreach (WeakReference<CleanSystem> reference in TrackedOwners)
+        {
+            if (
+                reference.TryGetTarget(out CleanSystem? clean)
+                && clean != null
+                && s_ownerCaches.TryGetValue(clean, out OwnerCache? owner)
+            )
+            {
+                owner.Obstacles.MarkDirty(component, recollect);
             }
         }
     }
@@ -79,6 +96,25 @@ internal static partial class RobotFloorMap
     {
         OwnerCache owner = GetOrCreateOwner(clean);
         owner.Levels[level] = new LevelCache(grid) { HasPublishedGrid = true };
+    }
+
+    internal static void RegisterPublishedLevelForTest(
+        CleanSystem clean,
+        ShopGame shop,
+        DepthGame depth,
+        int stage,
+        string level,
+        RobotFloorGrid grid
+    )
+    {
+        OwnerCache owner = GetOrCreateOwner(clean);
+        owner.Levels[level] = new LevelCache(grid)
+        {
+            HasPublishedGrid = true,
+            ShopRef = new WeakReference<ShopGame>(shop),
+            DepthRef = new WeakReference<DepthGame>(depth),
+            Stage = stage,
+        };
     }
 
     internal static IDisposable UseLoadingProviderForTest(Func<bool> provider)
@@ -235,6 +271,7 @@ internal static partial class RobotFloorMap
             owner.Levels[level] = cache;
         }
 
+        TrackDirtGridSource(owner, cache, dirtGrid);
         bool staticChanged =
             !cache.HasPublishedGrid || HasStaticCacheChanged(cache, shop, depth, stage, dirtGrid);
         if (staticChanged)
@@ -265,20 +302,43 @@ internal static partial class RobotFloorMap
             cache.WaitingForBuildBudget = false;
         }
 
-        if (!staticChanged && !refreshDynamic && cache.LastCheckedFrame == frame)
+        // Every consumer needs the frame's verified snapshot. An event can invalidate it
+        // after the first consumer, including when a caller requests a freshness barrier.
+        RefreshDynamicOverlayIfNeeded(
+            owner,
+            cache,
+            depth,
+            level,
+            frame,
+            staticChanged,
+            refreshDynamic
+        );
+        return cache.Grid;
+    }
+
+    private static void TrackDirtGridSource(OwnerCache owner, LevelCache cache, DirtGrid dirtGrid)
+    {
+        bool sourceChanged =
+            cache.DirtSource is not null && !ReferenceEquals(cache.DirtSource, dirtGrid);
+        if (sourceChanged)
         {
-            return cache.Grid;
+            owner.Obstacles.Reset();
+            cache.PendingBuild = null;
+            cache.HasPublishedGrid = false;
+            cache.Grid = new RobotFloorGrid(dirtGrid.x0, dirtGrid.y0, dirtGrid.w, dirtGrid.h);
         }
 
-        RefreshDynamicOverlayIfNeeded(cache, depth, level, frame, staticChanged);
-        return cache.Grid;
+        cache.DirtSource = dirtGrid;
     }
 
     private sealed class OwnerCache
     {
         internal Dictionary<string, LevelCache> Levels { get; } = new(StringComparer.Ordinal);
 
-        internal FrameBuildBudget Budget { get; } = new();
+        internal CooperativeFrameBudget Budget { get; } =
+            new(RobotFloorStaticBuilder.DefaultFrameBudgetMs);
+
+        internal RobotObstacleIndex Obstacles { get; } = new();
     }
 
     private sealed class LevelCache(RobotFloorGrid grid)
@@ -299,9 +359,9 @@ internal static partial class RobotFloorMap
 
         internal int Stage { get; set; } = -1;
 
-        internal int? OverlayRevision { get; set; }
+        internal DirtGrid? DirtSource { get; set; }
 
-        internal int LastCheckedFrame { get; set; } = -1;
+        internal RobotObstacleIndex.Publication Overlay { get; set; } = new();
 
         internal int LastBuildStepFrame { get; set; } = -1;
     }

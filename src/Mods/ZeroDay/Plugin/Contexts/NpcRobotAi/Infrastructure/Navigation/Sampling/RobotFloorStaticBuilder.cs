@@ -86,7 +86,8 @@ internal static partial class RobotFloorStaticBuilder
         long sliceStartTicks,
         double budgetMs,
         bool didSetupWork,
-        int frame
+        int frame,
+        RobotObstacleIndex? obstacles
     )
     {
         if (build.Phase == BuildPhase.Complete)
@@ -130,7 +131,7 @@ internal static partial class RobotFloorStaticBuilder
 
         if (build.Phase == BuildPhase.DynamicOverlay)
         {
-            StepDynamicOverlayPhase(build, sliceStartTicks, budgetTicks, didWork);
+            StepDynamicOverlayPhase(build, sliceStartTicks, budgetTicks, didWork, frame, obstacles);
         }
 
         double elapsedMs =
@@ -177,7 +178,9 @@ internal static partial class RobotFloorStaticBuilder
         PendingStaticBuild build,
         long startTicks,
         long budgetTicks,
-        bool didWork
+        bool didWork,
+        int frame,
+        RobotObstacleIndex? obstacles
     )
     {
         long reserveTicks = Math.Max(
@@ -190,12 +193,21 @@ internal static partial class RobotFloorStaticBuilder
             return;
         }
 
-        build.FinalOverlayRevision = RobotFloorOverlay.Refresh(
-            build.StagingGrid,
-            build.Depth,
-            build.Level,
-            previous: null
-        );
+        if (obstacles is null)
+        {
+            build.Overlay.RefreshReference(
+                build.StagingGrid,
+                build.Depth,
+                build.Level,
+                frame,
+                force: true
+            );
+        }
+        else
+        {
+            obstacles.Verify(build.Depth, frame, force: true);
+            build.Overlay.Refresh(obstacles, build.StagingGrid, build.Level, force: true);
+        }
         build.Phase = BuildPhase.Complete;
     }
 
@@ -229,6 +241,8 @@ internal static partial class RobotFloorStaticBuilder
 
         internal int Stage { get; } = stage;
 
+        private int NavVersion { get; } = ShopNavMesh.Version;
+
         internal RobotFloorGrid StagingGrid { get; } = stagingGrid;
 
         internal BuildPhase Phase { get; set; } = BuildPhase.FloorSupport;
@@ -243,12 +257,13 @@ internal static partial class RobotFloorStaticBuilder
 
         internal int NextErosionCell { get; set; }
 
-        internal int FinalOverlayRevision { get; set; }
+        internal RobotObstacleIndex.Publication Overlay { get; } = new();
 
         internal bool Matches(ShopGame shop, DepthGame depth, int stage, DirtGrid dirtGrid) =>
             ReferenceEquals(Shop, shop)
             && ReferenceEquals(Depth, depth)
             && Stage == stage
+            && NavVersion == ShopNavMesh.Version
             && StagingGrid.Width == dirtGrid.w
             && StagingGrid.Height == dirtGrid.h
             && MathF.Abs(StagingGrid.OriginX - dirtGrid.x0) <= 1e-4f

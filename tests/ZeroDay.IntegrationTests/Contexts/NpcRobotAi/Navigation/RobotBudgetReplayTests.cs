@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using DojinshiShop.ModsBase.Runtime.Resources.Scopes;
 using DojinshiShop.ModsBase.TestKit.Unity;
 using DojinshiShop.ZeroDay.Contexts.NpcRobotAi;
 using DojinshiShop.ZeroDay.Domain.NpcRobotAi;
@@ -176,6 +177,145 @@ public sealed class RobotBudgetReplayTests
     }
 
     [Fact]
+    public void ModuleTeardownClearsStaleManualStartPendingSoLowChargeRobotStaysDockedAfterReactivation()
+    {
+        var grid1F = new DirtGrid("1F", 0f, 0f, 4.0f, 4.0f);
+        RobotFloorGrid floorGrid = BuildOpenFloorGrid(
+            originX: grid1F.x0,
+            originY: grid1F.y0,
+            width: grid1F.w,
+            height: grid1F.h
+        );
+        Array.Fill(grid1F.floor, true);
+        SeedBlock(grid1F, bx: 6, by: 6, dirtValue: 0.14f);
+
+        CleanSystem clean = FakeUnityObject.CreateLive<CleanSystem>();
+        FakeUnityObject.SetField(
+            clean,
+            nameof(CleanSystem.grids),
+            new Dictionary<string, DirtGrid>(StringComparer.Ordinal) { ["1F"] = grid1F }
+        );
+        DepthFixture dock = FakeUnityObject.CreateLive<DepthFixture>();
+        dock.record = new FixtureRecord { level = "1F" };
+        RobotVac robot = FakeUnityObject.CreateLive<RobotVac>();
+        robot.sys = clean;
+        robot.dock = dock;
+        robot.mode = RobotVac.Mode.Docked;
+        robot.charge = 5f;
+        FakeUnityObject.SetField(robot, nameof(RobotVac.corners), new List<Vector3>());
+        FakeUnityObject.SetField(robot, nameof(RobotVac.skip), new Dictionary<int, float>());
+
+        var world = new TestRobotWorld(
+            initialPosition: PlanSpace.ToUnity(1.0f, 1.0f, 0.101f),
+            initialRotation: Quaternion.identity,
+            initialTime: InitialClockSeconds,
+            canRoll: static (_, _) => true,
+            injectedGrid: floorGrid,
+            buildPending: true
+        );
+
+        var module = new NpcRobotAiModule();
+        using IDisposable worldScope = RobotWorld.UseForTest(world);
+        using (var firstActivation = new TeardownScope())
+        {
+            module.Activate(firstActivation);
+            string? toggleResult = "Nothing to clean on this floor";
+            bool pickedDuringToggle = false;
+            RobotVacLifetime.TogglePrefix(robot);
+            try
+            {
+                RobotVacRoutes.PickTarget(robot, 0.08f, ref pickedDuringToggle);
+                RobotVacLifetime.TogglePostfix(robot, ref toggleResult);
+            }
+            finally
+            {
+                RobotVacLifetime.ToggleFinalizer(robot);
+            }
+
+            RobotRuntime beforeTeardown = RobotVacState.GetOrCreateState(robot);
+            Assert.True(beforeTeardown.ManualStartPending);
+            Assert.True(beforeTeardown.DeferringForFloorBuild);
+        }
+
+        using (var secondActivation = new TeardownScope())
+        {
+            module.Activate(secondActivation);
+            world.BuildPending = false;
+            RobotVacLifetime.KeepPassable(robot);
+            RobotVacLifetime.TickFinalizer(robot);
+
+            Assert.Equal(RobotVac.Mode.Docked, robot.mode);
+            Assert.Equal(5f, robot.charge);
+            Assert.Empty(robot.corners);
+            Assert.False(RobotVacState.GetOrCreateState(robot).ManualStartPending);
+        }
+    }
+
+    [Fact]
+    public void ModuleReactivationDuringPendingReturningWithEmptyCornersOutsideDockRepathsInsteadOfArriving()
+    {
+        DirtGrid grid1F = CreateOpenDirtGrid("1F", 0f, 0f, 3.5f, 3.5f);
+        RobotFloorGrid floorGrid = BuildOpenFloorGrid(
+            originX: grid1F.x0,
+            originY: grid1F.y0,
+            width: grid1F.w,
+            height: grid1F.h
+        );
+        RobotVac robot = CreateReplayRobot(grid1F, RobotVac.Mode.Cleaning, []);
+        long ticks = 0;
+        long interval = (long)(0.8 * Stopwatch.Frequency / 1000.0);
+        var world = new TestRobotWorld(
+            initialPosition: PlanSpace.ToUnity(0.50f, 0.50f, 0.101f),
+            initialRotation: Quaternion.identity,
+            initialTime: InitialClockSeconds,
+            canRoll: static (_, _) => true,
+            injectedGrid: floorGrid,
+            parkPose: PlanSpace.ToUnity(3.00f, 3.00f, 0.101f),
+            dockRotation: Quaternion.identity,
+            realDockLaneCheck: true,
+            timestamp: () => ticks += interval
+        );
+
+        var module = new NpcRobotAiModule();
+        using IDisposable worldScope = RobotWorld.UseForTest(world);
+        using (var firstActivation = new TeardownScope())
+        {
+            module.Activate(firstActivation);
+            world.AdvanceFrame(Dt);
+            RobotVacRoutes.GoHome(robot);
+            RobotRuntime beforeTeardown = RobotVacState.GetOrCreateState(robot);
+            Assert.Equal(RobotVac.Mode.Returning, robot.mode);
+            Assert.True(beforeTeardown.ReturnPath.Pending);
+            Assert.Empty(robot.corners);
+        }
+
+        // After module teardown + re-activation, robot is still Mode.Returning with empty corners outside dock.
+        using (var secondActivation = new TeardownScope())
+        {
+            module.Activate(secondActivation);
+            world.AdvanceFrame(Dt);
+            RobotVacLifetime.KeepPassable(robot);
+            bool arrived = true;
+            RobotVacRoutes.Drive(robot, Dt, reverse: false, ref arrived);
+            RobotVacLifetime.TickFinalizer(robot);
+
+            Assert.False(arrived);
+            Assert.Equal(RobotVac.Mode.Returning, robot.mode);
+            Assert.True(RobotVacState.GetOrCreateState(robot).ReturnPath.Pending);
+
+            for (int frame = 0; frame < 60 && robot.corners.Count == 0; frame++)
+            {
+                world.AdvanceFrame(Dt);
+                RobotVacLifetime.KeepPassable(robot);
+                RobotVacLifetime.TickFinalizer(robot);
+            }
+
+            Assert.Equal(RobotVac.Mode.Returning, robot.mode);
+            Assert.NotEmpty(robot.corners);
+        }
+    }
+
+    [Fact]
     public void R2_3ManualToggleReturnDuringPendingBuildTransitionsToReturningAndNeverResumesCleaning()
     {
         var grid1F = new DirtGrid("1F", 0f, 0f, 4.0f, 4.0f);
@@ -250,9 +390,7 @@ public sealed class RobotBudgetReplayTests
     [Fact]
     public void R3_1SharedFrameBudgetCapsCombinedTwoFloorWorkWithinSingleFrameBudget()
     {
-        var budget = new RobotFloorMap.FrameBuildBudget(
-            RobotFloorStaticBuilder.DefaultFrameBudgetMs
-        );
+        var budget = new CooperativeFrameBudget(RobotFloorStaticBuilder.DefaultFrameBudgetMs);
 
         TwoFloorBudgetReplayResult result = RunTwoFloorBudgetSimulation(
             budget,
@@ -270,9 +408,7 @@ public sealed class RobotBudgetReplayTests
     [Fact]
     public void R3_1SharedFrameBudgetAlternatesFairlyWithoutStarvingSecondFloor()
     {
-        var budget = new RobotFloorMap.FrameBuildBudget(
-            RobotFloorStaticBuilder.DefaultFrameBudgetMs
-        );
+        var budget = new CooperativeFrameBudget(RobotFloorStaticBuilder.DefaultFrameBudgetMs);
 
         TwoFloorBudgetReplayResult result = RunTwoFloorBudgetSimulation(
             budget,
@@ -290,9 +426,7 @@ public sealed class RobotBudgetReplayTests
     [Fact]
     public void R3_1SharedFrameBudgetReusesRemainingTimeAfterEarlyFinishAndRespectsOverlayReserve()
     {
-        var budget = new RobotFloorMap.FrameBuildBudget(
-            RobotFloorStaticBuilder.DefaultFrameBudgetMs
-        );
+        var budget = new CooperativeFrameBudget(RobotFloorStaticBuilder.DefaultFrameBudgetMs);
 
         bool firstAcquired = budget.TryAcquire(
             frame: 10,
@@ -327,9 +461,7 @@ public sealed class RobotBudgetReplayTests
     [Fact]
     public void R3_1SharedFrameBudgetRecoversImmediatelyWhenDeferredPeerStopsTicking()
     {
-        var budget = new RobotFloorMap.FrameBuildBudget(
-            RobotFloorStaticBuilder.DefaultFrameBudgetMs
-        );
+        var budget = new CooperativeFrameBudget(RobotFloorStaticBuilder.DefaultFrameBudgetMs);
 
         bool frame1Floor2 = budget.TryAcquire(
             frame: 1,
@@ -510,7 +642,7 @@ public sealed class RobotBudgetReplayTests
     );
 
     private static TwoFloorBudgetReplayResult RunTwoFloorBudgetSimulation(
-        RobotFloorMap.FrameBuildBudget budget,
+        CooperativeFrameBudget budget,
         double work1FMs,
         double work2FMs
     )
@@ -567,7 +699,7 @@ public sealed class RobotBudgetReplayTests
     }
 
     private static double StepSimulatedFloor(
-        RobotFloorMap.FrameBuildBudget budget,
+        CooperativeFrameBudget budget,
         int frame,
         string level,
         ref double remainingWorkMs,

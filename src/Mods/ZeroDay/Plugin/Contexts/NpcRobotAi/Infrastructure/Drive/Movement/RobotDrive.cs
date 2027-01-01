@@ -21,9 +21,16 @@ internal static partial class RobotDrive
 
     private const float MaxWipeDwellSeconds = 1.25f;
 
+    private static bool IsPendingNavigation(RobotRuntime state) =>
+        state.ReturnPath.Pending
+        || state.DeferringForFloorBuild
+        || state.DeferringForDirtRoute
+        || state.DetourPending
+        || state.HasPendingRoute;
+
     internal static bool Advance(RobotVac robot, RobotRuntime state, float dt, bool reverse)
     {
-        if (dt <= 0f || state.ReturnPath.Pending || state.DeferringForFloorBuild)
+        if (dt <= 0f || IsPendingNavigation(state))
         {
             return false;
         }
@@ -39,13 +46,23 @@ internal static partial class RobotDrive
 
         if (robot.corner >= robot.corners.Count)
         {
-            return true;
+            return HandleExhaustedCorners(robot, state);
         }
 
+        RobotVac.Mode initialMode = robot.mode;
         int steps = Math.Min(MaxSubsteps, Math.Max(1, (int)MathF.Ceiling(dt / MaxSubstepSeconds)));
         float stepDt = dt / steps;
         for (int i = 0; i < steps; i++)
         {
+            if (
+                IsPendingNavigation(state)
+                || RobotFloorMap.IsFloorBuildPending(robot)
+                || robot.mode != initialMode
+            )
+            {
+                return false;
+            }
+
             if (AdvanceStep(robot, state, stepDt, reverse))
             {
                 return true;
@@ -55,11 +72,33 @@ internal static partial class RobotDrive
         return false;
     }
 
+    private static bool HandleExhaustedCorners(RobotVac robot, RobotRuntime state)
+    {
+        if (
+            robot.mode is RobotVac.Mode.Returning or RobotVac.Mode.Docking
+            && (
+                robot.corners.Count == 0
+                || !RobotWorld.Current.InDockLane(robot, RobotWorld.Current.GetPosition(robot))
+            )
+        )
+        {
+            RobotReturn.Repath(robot, state);
+            return false;
+        }
+
+        return true;
+    }
+
     private static bool AdvanceStep(RobotVac robot, RobotRuntime state, float dt, bool reverse)
     {
+        if (IsPendingNavigation(state) || RobotFloorMap.IsFloorBuildPending(robot))
+        {
+            return false;
+        }
+
         if (robot.corner >= robot.corners.Count)
         {
-            return true;
+            return HandleExhaustedCorners(robot, state);
         }
 
         Vector3 from = RobotWorld.Current.GetPosition(robot);
@@ -70,7 +109,18 @@ internal static partial class RobotDrive
         towardGoal.y = 0f;
         float distanceToGoal = towardGoal.magnitude;
         bool lastCorner = robot.corner == robot.corners.Count - 1;
-        float reach = lastCorner ? RobotAvoidance.FinalCornerReach : 0.02f;
+        bool precise = IsPreciseApproach(
+            robot,
+            state,
+            from,
+            goal,
+            distanceToGoal,
+            reverse,
+            lastCorner
+        );
+        state.BrushApproach.Refining = precise;
+        float reach = precise ? 0.005f : (lastCorner ? RobotAvoidance.FinalCornerReach : 0.02f);
+
         if (distanceToGoal < reach)
         {
             return FinishCorner(robot, state, from, goal, dt, reverse, lastCorner);
@@ -92,8 +142,30 @@ internal static partial class RobotDrive
         float maxMove = lastCorner ? MathF.Min(distanceToGoal, speed * dt) : speed * dt;
         Vector3 step = from + direction * MathF.Min(steerDistance, maxMove);
         bool blocked = TryExecuteStep(robot, state, from, step, dockLane, speed, dt);
+        if (precise && state.BrushApproach.RecordStep(blocked, RobotWorld.Current.TimeSeconds))
+        {
+            robot.corner++;
+            state.Progress.Reset();
+            return true;
+        }
+
         return CheckProgress(robot, state, goal, dt, blocked);
     }
+
+    private static bool IsPreciseApproach(
+        RobotVac robot,
+        RobotRuntime state,
+        Vector3 from,
+        Vector3 goal,
+        float distanceToGoal,
+        bool reverse,
+        bool lastCorner
+    ) =>
+        lastCorner
+        && !reverse
+        && robot.mode == RobotVac.Mode.Cleaning
+        && distanceToGoal < RobotAvoidance.FinalCornerReach
+        && RobotFloorMap.WantsPreciseApproach(robot, state, from, goal);
 
     private static Vector3 ResolveSteerDirection(
         Vector3 from,
@@ -244,7 +316,11 @@ internal static partial class RobotDrive
             lastCorner
             && robot.mode == RobotVac.Mode.Cleaning
             && state.WipeDwellSeconds < MaxWipeDwellSeconds
-            && RobotWorld.Current.HasCleanableDirtUnderBrush(robot, state.CurrentMinDirt)
+            && (
+                state.BrushApproach.HasTarget
+                    ? RobotFloorMap.HasCleanableDirtUnderBrush(robot, state.CurrentMinDirt)
+                    : RobotWorld.Current.HasCleanableDirtUnderBrush(robot, state.CurrentMinDirt)
+            )
         )
         {
             state.WipeDwellSeconds += dt;
@@ -253,7 +329,12 @@ internal static partial class RobotDrive
         }
 
         state.JoiningFloorGrid = false;
-        state.WipeDwellSeconds = 0f;
+        state.BrushApproach.Refining = false;
+        if (!state.BrushApproach.HasTarget)
+        {
+            state.WipeDwellSeconds = 0f;
+        }
+
         state.Progress.Reset();
         robot.corner++;
         return lastCorner;
