@@ -21,15 +21,19 @@ def is_reparse_point(status):
     return bool(getattr(status, "st_file_attributes", 0) & 0x400)
 
 
+def reject_linked_components(path):
+    for component in reversed((path, *path.parents)):
+        status = component.lstat()
+        if stat.S_ISLNK(status.st_mode) or is_reparse_point(status):
+            raise ValueError(f"symlink or reparse point: {component}")
+
+
 def check_components(path, *, outside_steam=True, canonical=True):
     if not path.is_absolute() or any(part == ".." for part in path.parts):
         raise ValueError(f"expected an absolute path without parent traversal: {path}")
     if outside_steam and STEAM_COMPONENTS.intersection(map(str.casefold, path.parts)):
         raise ValueError(f"shipping snapshot must be outside Steam: {path}")
-    for component in reversed((path, *path.parents)):
-        status = component.lstat()
-        if stat.S_ISLNK(status.st_mode) or is_reparse_point(status):
-            raise ValueError(f"symlink or reparse point: {component}")
+    reject_linked_components(path)
     if canonical and path.resolve(strict=True) != path:
         raise ValueError(f"non-canonical path: {path}")
 

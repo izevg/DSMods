@@ -19,7 +19,7 @@ from archives import (
     zip_name,
 )
 from descriptors import discover, load_json, verify_publisher
-from package_mods import ROOT, copy_sources, make_assets, stage_assets
+from package_mods import ROOT, AssetStageContext, copy_sources, make_assets, stage_assets
 
 MODS, RELEASE = discover(ROOT)
 GAME = load_json(ROOT / "build/shipping-refs.lock.json")
@@ -83,7 +83,8 @@ class PackageLayout(unittest.TestCase):
         self.stage = self.root / "stage"
         if self.assets is None:
             self.stage.mkdir()
-            stage_assets(self.stage, RELEASE["mods"], MODS, RELEASE, GAME, fake_dlls(), bundle=True)
+            context = AssetStageContext(mods=MODS, release=RELEASE, game=GAME, dlls=fake_dlls())
+            stage_assets(self.stage, RELEASE["mods"], context, bundle=True)
         else:
             shutil.copytree(self.assets, self.stage)
 

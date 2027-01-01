@@ -6,10 +6,9 @@ import tempfile
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from .log_cases import RUN_ID, encode, make_records
+from .log_cases import RUN_ID, valid_log
 from protocol import lab
 from protocol.lab import RunFailure, run_process
-from protocol.profiles import load_profile
 
 WRAPPER = lab.ROOT / "scripts/smoke-test.sh"
 
@@ -80,7 +79,7 @@ def relative_launcher_paths(root, use_wrapper):
         client = caller / "Client override"
         client.mkdir()
         env["STEAM_COMPAT_CLIENT_INSTALL_PATH"] = str(client)
-    evidence = encode(make_records(*load_profile(profile)))
+    evidence = valid_log(profile)
     fake_binary(launcher, f"""
 import os
 import sys
