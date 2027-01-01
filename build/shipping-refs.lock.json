@@ -1,0 +1,937 @@
+{
+  "schemaVersion": 1,
+  "baselineCommit": "3b8181d2b67aa9be4e966b03c0911a2d2ef6d139",
+  "game": {
+    "reportedBuildId": "27641592",
+    "reportedUnityVersion": "6000.3.30f1",
+    "provenance": "Baseline repository research. This capture verifies managed assembly identities independently and did not inspect the installed build manifest."
+  },
+  "loaderVersion": "5.4.23.6",
+  "shippingHarmonyAssemblyVersion": "2.9.0.0",
+  "files": [
+    {
+      "path": "BepInEx/core/0Harmony.dll",
+      "sha256": "1a21cc03424fc82c3dd1346905d16494536b9595ae4162228d99fb7c285c1031",
+      "simpleName": "0Harmony",
+      "mvid": "474744d6-5d8e-460f-a08c-d5fd82b5d65f",
+      "assemblyVersion": "2.9.0.0"
+    },
+    {
+      "path": "BepInEx/core/BepInEx.Preloader.dll",
+      "sha256": "80abc22c8d77622f1af422686749f572a8ee6606b922b8346fe110c0f628817c",
+      "simpleName": "BepInEx.Preloader",
+      "mvid": "df4576ae-44f4-48bd-b445-2f19439d284c",
+      "assemblyVersion": "5.4.23.6"
+    },
+    {
+      "path": "BepInEx/core/BepInEx.dll",
+      "sha256": "780f175821781c14fdc349bf214603b7bab594ac556aecb1f6679b80248133f0",
+      "simpleName": "BepInEx",
+      "mvid": "83313e36-e388-498e-a597-9931cf0d08bb",
+      "assemblyVersion": "5.4.23.6"
+    },
+    {
+      "path": "BepInEx/core/HarmonyXInterop.dll",
+      "sha256": "eafc025f3acf7ecd9fdc18c2309885f3feb452415d75a4f0fa058d993049b688",
+      "simpleName": "HarmonyXInterop",
+      "mvid": "81f08ef1-cea9-4311-8daa-f2303fc9e291",
+      "assemblyVersion": "1.0.0.0"
+    },
+    {
+      "path": "BepInEx/core/Mono.Cecil.Mdb.dll",
+      "sha256": "5896d1898f616701fff18f3b2c71e6b844d2390ef9f41e1c5fccce8cb27c698e",
+      "simpleName": "Mono.Cecil.Mdb",
+      "mvid": "015cd533-20fe-4360-8619-c5fb4f07f6c2",
+      "assemblyVersion": "0.10.4.0"
+    },
+    {
+      "path": "BepInEx/core/Mono.Cecil.Pdb.dll",
+      "sha256": "174db44a067f58561510af746f3caeb032037762c57a31c8d9ee32db25174984",
+      "simpleName": "Mono.Cecil.Pdb",
+      "mvid": "c43b1f94-f9ad-4868-97ad-19e0661af51f",
+      "assemblyVersion": "0.10.4.0"
+    },
+    {
+      "path": "BepInEx/core/Mono.Cecil.Rocks.dll",
+      "sha256": "54ac539fb5ddc8b44c0e9acd0fcb7324f89d1a072edf8ebc1b06dd691e3d3927",
+      "simpleName": "Mono.Cecil.Rocks",
+      "mvid": "b29e7158-e999-4fa2-96c9-d5ed0300c601",
+      "assemblyVersion": "0.10.4.0"
+    },
+    {
+      "path": "BepInEx/core/Mono.Cecil.dll",
+      "sha256": "7ae470288fff4a402899c254d0a76cefef55877f5c54f96e83c797cc5bb6e2f6",
+      "simpleName": "Mono.Cecil",
+      "mvid": "6034b380-a22b-41a5-96c9-dc29d282c0a9",
+      "assemblyVersion": "0.10.4.0"
+    },
+    {
+      "path": "BepInEx/core/MonoMod.RuntimeDetour.dll",
+      "sha256": "40e49bb314391cd7bddc2644f8553eeba92c194b940836b103df16955c464e0c",
+      "simpleName": "MonoMod.RuntimeDetour",
+      "mvid": "4e2760c7-517c-4ea7-9c63-3d67e84b319f",
+      "assemblyVersion": "22.1.29.1"
+    },
+    {
+      "path": "BepInEx/core/MonoMod.Utils.dll",
+      "sha256": "9d1495f147ac93c4f81f84538c1a326e8f8a6aefc78d6289d798f3ce1162c5e9",
+      "simpleName": "MonoMod.Utils",
+      "mvid": "6733e342-b5b5-49bb-a815-373898724469",
+      "assemblyVersion": "22.1.29.1"
+    },
+    {
+      "path": "Managed/FastSpringBone10.dll",
+      "sha256": "ad1b2bd53efe2519576943b7e68376f7711ecb5356ce1268339fbf77a9c6433b",
+      "simpleName": "FastSpringBone10",
+      "mvid": "9e428a97-1ecc-4895-80e9-4fe69a5de30c",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/Hshop.Audio.dll",
+      "sha256": "cc0a216b92b51c4be5046e1c6517b87b364f38f6688bc567bff11b5caeb7d20c",
+      "simpleName": "Hshop.Audio",
+      "mvid": "9594ffed-0da1-4460-97e7-190a2270c5ac",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/Hshop.Build.dll",
+      "sha256": "95bee163c4d6a79ad55d3c560c1e8298c4887c31365e8be1a883f92f1bd516f5",
+      "simpleName": "Hshop.Build",
+      "mvid": "351e7a96-75be-4703-a70c-c8ecf163a432",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/Hshop.Cat.dll",
+      "sha256": "e5cea96f04d4accbd5e2592d136298dc8e03cf9205a0e2f77aed228177eb3bb0",
+      "simpleName": "Hshop.Cat",
+      "mvid": "a107a6cb-3aa0-4ab2-90b7-152bf402968c",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/Hshop.CgAnim.dll",
+      "sha256": "e7d780fff0b42a618abd130c9e1252ad7ff4526500fa6630d5fba49bf7db9310",
+      "simpleName": "Hshop.CgAnim",
+      "mvid": "e820445d-facb-47eb-a604-eb81fd976057",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/Hshop.Characters.Vrm.dll",
+      "sha256": "6aa42f60b330acc3a6cfb017789cced806d286411dead802a89e38b060227a18",
+      "simpleName": "Hshop.Characters.Vrm",
+      "mvid": "1861bdf2-866f-4e02-b21e-5cfc4147026d",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/Hshop.Characters.dll",
+      "sha256": "c52f16367b74929a82174fa815ec79c21943d0111dd162d97561bd1b70dc6109",
+      "simpleName": "Hshop.Characters",
+      "mvid": "8887ef92-f03c-48e2-a3b8-aea0416eccc1",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/Hshop.Exterior.dll",
+      "sha256": "3a4f704c2d432b8bbb7b2e2af8fb612d469d1ce5b8e0dc81ab25df630e2056ee",
+      "simpleName": "Hshop.Exterior",
+      "mvid": "4280a1f4-b3e4-43ec-a637-90da58373dba",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/Hshop.Game.Cleaning.dll",
+      "sha256": "95305889e9e2d0cd9e274a5cae91023f2a60c97bbb3275338b8efc5edd1b6804",
+      "simpleName": "Hshop.Game.Cleaning",
+      "mvid": "4d89228e-2be3-4853-a681-0ace1653c2a1",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/Hshop.Game.Depth.dll",
+      "sha256": "9a8bb9d2584bf5fbe3d2fa4832970581b7c5d5fb668f14f401153d1208bc5d79",
+      "simpleName": "Hshop.Game.Depth",
+      "mvid": "e09d7a70-f35d-4e5c-ae84-7bb29e145f41",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/Hshop.Game.Gacha.dll",
+      "sha256": "86ec6e4405d78d748fbf37a0ab557b26887256c5ede5394af7e5276ca86f870c",
+      "simpleName": "Hshop.Game.Gacha",
+      "mvid": "fe175c97-639e-4c57-9f3f-bfe9a325faa3",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/Hshop.Game.dll",
+      "sha256": "346bc00a782552f14b28a6eb3065512860fb207e4609c8bc21a492c8e0c9b910",
+      "simpleName": "Hshop.Game",
+      "mvid": "97f2f5bb-0167-4b35-bd89-b5aa977aff9b",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/Hshop.Runtime.dll",
+      "sha256": "7fc1c477f93a218b91af0a64f2d9da6c2ded0e12d9d66ad505af81cd905b28a4",
+      "simpleName": "Hshop.Runtime",
+      "mvid": "1edbbc49-0b1c-44bc-864e-9745e93c9a5f",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/Hshop.Tcg.Duel.dll",
+      "sha256": "2f78257aa9e7ce20a3236d2c150bf262ccb5781065dfbf4a96a62fe7415bbb38",
+      "simpleName": "Hshop.Tcg.Duel",
+      "mvid": "1a1d0a2b-731b-4855-9ec0-d56ad2d56a91",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/Hshop.Tcg.dll",
+      "sha256": "1980420f932fe3b69b90156f73d372473a8a3e28f633f665f6c83c7bde069a00",
+      "simpleName": "Hshop.Tcg",
+      "mvid": "edd96986-d5e3-4684-a0bd-889b31c3026e",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/Hshop.UI.Depth.dll",
+      "sha256": "4f5a2447fa7d7d6ca48c4c37d1eb5223256c0dcd4ca23299d9556894ea3ae7e1",
+      "simpleName": "Hshop.UI.Depth",
+      "mvid": "3a6cf603-3316-4de6-b92e-19c4c554637d",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/Hshop.UI.ViewModels.dll",
+      "sha256": "62ee2a259ba4531274cced687fb236c55ae04b729851e8a53eab90e41d965eec",
+      "simpleName": "Hshop.UI.ViewModels",
+      "mvid": "1a5576ab-64a0-4fa6-9653-2298f1af89c5",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/Hshop.UI.dll",
+      "sha256": "6c7cc4fde276139cff6192b4aadaf5028b8f7a57bf268e4833c4d1434137efa8",
+      "simpleName": "Hshop.UI",
+      "mvid": "547fa85d-8838-42d8-924c-36cef549e77f",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/MToon.dll",
+      "sha256": "7f0bc47cc6c875bb5ab4a234ee1386eaf5016d76512ea4750818849f919934b7",
+      "simpleName": "MToon",
+      "mvid": "faefb451-89a0-4881-803e-47cbfefc2209",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/Mono.Security.dll",
+      "sha256": "75f477768ce086cd7e37c9db117bc911f2cff5be8b4d2a1fdb615a2e46e8eb7f",
+      "simpleName": "Mono.Security",
+      "mvid": "5ae628be-85e0-42cf-9e19-06d9f2b3dbcd",
+      "assemblyVersion": "4.0.0.0"
+    },
+    {
+      "path": "Managed/SpringBoneJobs.dll",
+      "sha256": "8b434e683de0682540635cfa1081e4fd8ffefd2adcbd6a1ed1e3ee61de8be3b5",
+      "simpleName": "SpringBoneJobs",
+      "mvid": "1fd077f1-688d-4e18-9c85-774f74eb412d",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/System.Core.dll",
+      "sha256": "e8548b0b67e0684c11e74211f4a412b18c74b91ee4a00d2b633cfced1fb10460",
+      "simpleName": "System.Core",
+      "mvid": "a5080ca9-d59c-491e-a6c7-596cdf9c3b02",
+      "assemblyVersion": "4.0.0.0"
+    },
+    {
+      "path": "Managed/System.dll",
+      "sha256": "7055157121382c62e458e4e3cce81642af9c17ff7a55d0f5779dc2f54f8d4643",
+      "simpleName": "System",
+      "mvid": "50ddf7d0-d5a6-40f1-9919-7125adc64055",
+      "assemblyVersion": "4.0.0.0"
+    },
+    {
+      "path": "Managed/UniGLTF.UniUnlit.dll",
+      "sha256": "e7718e5e47e4a5fed2b6ee001d4ae266cac91357019055fd03e729b4079f23fe",
+      "simpleName": "UniGLTF.UniUnlit",
+      "mvid": "28d6a30d-6da3-4607-92f8-4b24aac60a10",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UniGLTF.Utils.dll",
+      "sha256": "bec2a8b66b0bb3d2563a44a429fb3ef2c1f956dd8f7bae8525719c28a950435e",
+      "simpleName": "UniGLTF.Utils",
+      "mvid": "2444e8d3-9e00-40f9-b49f-416693ab201a",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UniGLTF.dll",
+      "sha256": "d69ae4cb8abb2fd2f79e5fbc3b17921fc73f6e4f9d64d81d5c8cd02c535563fa",
+      "simpleName": "UniGLTF",
+      "mvid": "12d89837-ce4e-4e67-b777-f4e61432b1c4",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UniHumanoid.dll",
+      "sha256": "ffb1540f8595a99740534fedba10eb8a6a785ab32315626df43106362b6bbd4e",
+      "simpleName": "UniHumanoid",
+      "mvid": "c2eec6cb-de75-49ff-b180-6aa2acfab742",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/Unity.2D.Animation.Runtime.dll",
+      "sha256": "6735ef2fdc6e41c690837a536bc2c7e78c292f104831e234f277367f539ec735",
+      "simpleName": "Unity.2D.Animation.Runtime",
+      "mvid": "dda35890-683c-4603-a72f-63d03fac64a7",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/Unity.2D.Common.Runtime.dll",
+      "sha256": "7adb87d4a283bc5b5a78f895884be41ca57cc4861f161804825f0e936a409b07",
+      "simpleName": "Unity.2D.Common.Runtime",
+      "mvid": "562525fd-629f-475d-aa1d-209cd77e6660",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/Unity.Burst.Unsafe.dll",
+      "sha256": "9d9c1ff52411decbee5d9f0d1cd61ebeaa222077aa77a52101ea3debafae98e2",
+      "simpleName": "Unity.Burst.Unsafe",
+      "mvid": "9eaa2e25-81d1-45ae-9c55-5d2492ea3922",
+      "assemblyVersion": "4.0.5.0"
+    },
+    {
+      "path": "Managed/Unity.Burst.dll",
+      "sha256": "2b311b906b586fae6d89ca1120291dc98e55d3c7d173751ebc379eec97291964",
+      "simpleName": "Unity.Burst",
+      "mvid": "19c4bf4b-69cc-4377-900d-811c43785210",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/Unity.Collections.LowLevel.ILSupport.dll",
+      "sha256": "ff50383f807f9692e4913b97e47d86fefcb8faa33d6d48cd3e3fd6fc7ffb448d",
+      "simpleName": "Unity.Collections.LowLevel.ILSupport",
+      "mvid": "9a61fa17-be5d-4b3e-9a42-684e9de45e94",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/Unity.Collections.dll",
+      "sha256": "301fc64ebaaabde7b2650d16ff96978e835058a9978ae41aac92ad0e0a4b9319",
+      "simpleName": "Unity.Collections",
+      "mvid": "7d9dae40-a0c3-4b22-869d-b9d0e007ab85",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/Unity.InputSystem.dll",
+      "sha256": "acc020f8f46fa25b3666c2dc87887d8937dc4bf22c9ba0a9c8c98983cdd8c97a",
+      "simpleName": "Unity.InputSystem",
+      "mvid": "a6b25b01-2886-4328-9347-983cff82760a",
+      "assemblyVersion": "1.20.0.0"
+    },
+    {
+      "path": "Managed/Unity.InternalAPIEngineBridge.001.dll",
+      "sha256": "250d119b5750b10395c413bb47f2dcf9e096c85b515ce2cdcd0b4cb7c1c19f78",
+      "simpleName": "Unity.InternalAPIEngineBridge.001",
+      "mvid": "1b5987ac-005f-4846-8c11-5858edf358b0",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/Unity.Mathematics.dll",
+      "sha256": "b0db63a71fc2f7a84e0b55c00816b1cf3ccf280bb998fc8d8294f0a6703e41d8",
+      "simpleName": "Unity.Mathematics",
+      "mvid": "9b44bc87-29b0-4224-b6cf-4fbb577a6e55",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/Unity.RenderPipeline.Universal.ShaderLibrary.dll",
+      "sha256": "f5a25c4725a8eff31f1bc3b3d6097058db2a49e9f0ce2967d7429a0f1380b03e",
+      "simpleName": "Unity.RenderPipeline.Universal.ShaderLibrary",
+      "mvid": "56e8d764-3093-4d9e-835d-455b3a5d7a6c",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/Unity.RenderPipelines.Core.Runtime.Shared.dll",
+      "sha256": "dba62a5b10d5ac781233551f792160216689433daacad05acf8864e8ef8b8c5b",
+      "simpleName": "Unity.RenderPipelines.Core.Runtime.Shared",
+      "mvid": "ce17a95f-b542-4b8f-8583-9a764ebd9d02",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/Unity.RenderPipelines.Core.Runtime.dll",
+      "sha256": "b2a7f606d15a7a2035a3c9a6144a9f54e1ada24f426a5e31bc389dccd52836f1",
+      "simpleName": "Unity.RenderPipelines.Core.Runtime",
+      "mvid": "f8b1acb6-91a8-4dc7-9366-f1b916e57b0c",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/Unity.RenderPipelines.GPUDriven.Runtime.dll",
+      "sha256": "f1f136f4e218756b2a366696c1bea2e5af5e480401974518d062968474cd1b76",
+      "simpleName": "Unity.RenderPipelines.GPUDriven.Runtime",
+      "mvid": "80f39691-5e55-4a4f-a531-19cafdc9efc8",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/Unity.RenderPipelines.Universal.Runtime.dll",
+      "sha256": "39542f4b256dc5c9672ecfc4c0236df3c39d7a892cc0fe8cfa1450d3bc251e8a",
+      "simpleName": "Unity.RenderPipelines.Universal.Runtime",
+      "mvid": "0db4f097-c1df-4d0a-8f03-f704c411d7ec",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/Unity.Timeline.dll",
+      "sha256": "6a60b874c0231300f94bea8dd286ec4caa7958e217b2cf176aa076fa8d490a58",
+      "simpleName": "Unity.Timeline",
+      "mvid": "316ca74a-b117-4f1b-8c88-560ab0c1c1f3",
+      "assemblyVersion": "1.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.AIModule.dll",
+      "sha256": "7b43eb6318288bc54868a28678bd7e79e112b42f66e0ec1b677a0d5aabc1276b",
+      "simpleName": "UnityEngine.AIModule",
+      "mvid": "ef2023a2-7880-415a-be5b-718e02cfcbbe",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.AMDModule.dll",
+      "sha256": "34120cca902dc5374bedcab51d58d605297d9a31a7ae6b7cfff822609849c643",
+      "simpleName": "UnityEngine.AMDModule",
+      "mvid": "e8c740b8-6d13-4a9c-ba88-6dd47aa58e8b",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.ARModule.dll",
+      "sha256": "a52ab06c89786bbd055f0d15702b0e70678d1cfd8de975c51fa4ef10b5f8c381",
+      "simpleName": "UnityEngine.ARModule",
+      "mvid": "f41f72c1-b48f-45d4-8d1a-d6e2231289b4",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.AccessibilityModule.dll",
+      "sha256": "46a2abe15f77fc5fd505fb1e25264561e74c9419c6e60d8c61f1d9b50df79605",
+      "simpleName": "UnityEngine.AccessibilityModule",
+      "mvid": "6e7f3b63-62c6-4cb9-aa21-8e6911d2b035",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.AdaptivePerformanceModule.dll",
+      "sha256": "20a23801a4226428c3fe68a849f41da5a8461fd5b5d38b210b463eada82068bf",
+      "simpleName": "UnityEngine.AdaptivePerformanceModule",
+      "mvid": "b25369e1-706c-4820-9c41-95cc89ef9e5e",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.AndroidJNIModule.dll",
+      "sha256": "ef86e7f45a092bbb046b0e331d45f296e30416d507183a88b05cfdc4e94311ce",
+      "simpleName": "UnityEngine.AndroidJNIModule",
+      "mvid": "4f21618b-d802-4d3a-a457-3fba9e25c4d4",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.AnimationModule.dll",
+      "sha256": "e65e4671dede1bf5612fe91da4243380947f23239755fa6427d4b718053177fb",
+      "simpleName": "UnityEngine.AnimationModule",
+      "mvid": "6118b78e-83c2-4840-9f0a-4e90548279a0",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.AssetBundleModule.dll",
+      "sha256": "f9f1343006fc0fd14309c7af0db979429ccd38acb47a97ec509d7ee513aef0f3",
+      "simpleName": "UnityEngine.AssetBundleModule",
+      "mvid": "76cd2cf8-a489-4326-a3cb-abc63ffdb8d9",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.AudioModule.dll",
+      "sha256": "d582f7ab39880b1bd39a4f44aca12e8078a19b2bfd5a6c0934f75923d8dbea1e",
+      "simpleName": "UnityEngine.AudioModule",
+      "mvid": "5b424ce1-51c9-4a11-b196-8e29b2b08e3f",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.ClothModule.dll",
+      "sha256": "9598e4ceabc6e5cf247ed058b212c159f7540ca44cbf3552f03f215db9737147",
+      "simpleName": "UnityEngine.ClothModule",
+      "mvid": "6ad43d82-bb17-4926-8272-6d5cb6a97be1",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.ClusterInputModule.dll",
+      "sha256": "74e2d126938392a96ef712b867743f3a9ac64fc8abb5fb5c3918346f01fc293e",
+      "simpleName": "UnityEngine.ClusterInputModule",
+      "mvid": "ab7a2596-1dfc-466c-8d75-8507d2fc5dfd",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.ClusterRendererModule.dll",
+      "sha256": "753e76710a390723c3c7a5a36d7a698bd7dc284bccb99123e7d4a6fc143a503e",
+      "simpleName": "UnityEngine.ClusterRendererModule",
+      "mvid": "22b120d0-ab5c-4663-a7dc-5bf9af93fc56",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.ContentLoadModule.dll",
+      "sha256": "8c27051744583568513823ba36b3c810d6f4418db8766c1186899adf6e811010",
+      "simpleName": "UnityEngine.ContentLoadModule",
+      "mvid": "e404f6ad-61b6-459b-a6e7-4919165df025",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.CoreModule.dll",
+      "sha256": "653ddbfec72564892bd5447925c457d47113b25912f3942cd7690ad7855746a5",
+      "simpleName": "UnityEngine.CoreModule",
+      "mvid": "2aeb862c-af43-44a4-b0a0-0bbffc86d9b3",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.CrashReportingModule.dll",
+      "sha256": "182ff6fefd878632123978d8e4ce4c717ac7c890a98195e3bc4f51b8be46f9f5",
+      "simpleName": "UnityEngine.CrashReportingModule",
+      "mvid": "8be02053-dead-4762-9f12-edd4710dc356",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.DSPGraphModule.dll",
+      "sha256": "6052ae9f5eb9fdcf718e6f32761061ac65c29bbc5a8624e066dcaf000e524cc1",
+      "simpleName": "UnityEngine.DSPGraphModule",
+      "mvid": "e88a8e98-1349-4901-a000-ff85d83ff45f",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.DirectorModule.dll",
+      "sha256": "1ecf9588275fe9870139d26317ce266679a56a3d16d159e6100ec59983077393",
+      "simpleName": "UnityEngine.DirectorModule",
+      "mvid": "b020da70-ad3e-4f73-afe0-65dcb7d1e957",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.GameCenterModule.dll",
+      "sha256": "cefae53fa3fddb2c816a9f5683123baccc03343414f26130644dd95768a0868a",
+      "simpleName": "UnityEngine.GameCenterModule",
+      "mvid": "e16f3f31-2971-428d-9137-007529119084",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.GridModule.dll",
+      "sha256": "d8ea84f0880f7c87be9bc718997a2fa43a2461f6152e10b334a3d1f8c0ffc207",
+      "simpleName": "UnityEngine.GridModule",
+      "mvid": "9736d0b2-b71b-4ced-b3fb-79e10ae6d8cb",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.HierarchyCoreModule.dll",
+      "sha256": "7633ccad29a5434ef240133c6c8ec14eeb155b49ee0c28bd426e103290ca7440",
+      "simpleName": "UnityEngine.HierarchyCoreModule",
+      "mvid": "06a27c3b-3ba8-4acd-bf4c-67c723a02c1f",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.HierarchyModule.dll",
+      "sha256": "aa767925db2554cdb1075d4a0dc95c6dd873a528b378592c70183352517b1833",
+      "simpleName": "UnityEngine.HierarchyModule",
+      "mvid": "47c46dc7-f719-4cef-97c0-adacb5b55606",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.IMGUIModule.dll",
+      "sha256": "79e40d12be9badd91a5226cd63ab30aa4e991181fef43d2cd28d4753a942b8c1",
+      "simpleName": "UnityEngine.IMGUIModule",
+      "mvid": "8be5c948-1f17-43eb-adc4-89cdde5d87e4",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.IdentifiersModule.dll",
+      "sha256": "138ffb7d2f17d6b74655ff243a68bbc9331d2b17b4f3fe55918512a19ac37787",
+      "simpleName": "UnityEngine.IdentifiersModule",
+      "mvid": "834c5463-8032-4019-be6c-5b670caf56c0",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.ImageConversionModule.dll",
+      "sha256": "eb96943d043c8e8b11a49e8134911fe1d3324cc16ae4e8c6b61aced7c4102044",
+      "simpleName": "UnityEngine.ImageConversionModule",
+      "mvid": "983dbb9d-15d2-4fec-a09b-a6700b9928d9",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.InputForUIModule.dll",
+      "sha256": "abf99e1b480933c70bbc396fff1b9c4a4f841716d79309cd533a459b4dc2b799",
+      "simpleName": "UnityEngine.InputForUIModule",
+      "mvid": "b2c15b07-965d-4146-bff4-79a1e962c6b0",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.InputLegacyModule.dll",
+      "sha256": "e4d4e56b6faaf27ce02595a4f2959234771b744996326c460247bb1cf91a0b59",
+      "simpleName": "UnityEngine.InputLegacyModule",
+      "mvid": "fb859d85-f75c-4c5c-b1ba-30989bca74d9",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.InputModule.dll",
+      "sha256": "9e185cf8c0c2717e6e41bddc628ba6070f6c917d27ce1f106d071f2a63f399dd",
+      "simpleName": "UnityEngine.InputModule",
+      "mvid": "854c5932-0f86-4b29-bfd6-35dcc90164a9",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.JSONSerializeModule.dll",
+      "sha256": "ed71912195c1d30e76b8b580d06775b9280fde8ff05018348eced3f7338e0e6a",
+      "simpleName": "UnityEngine.JSONSerializeModule",
+      "mvid": "58189a78-2d3a-45ce-8447-77531f265db7",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.LocalizationModule.dll",
+      "sha256": "dc9d04d3aacde52dd62e0799a64e334d6b4ee4686c3283c86021ca459e5e7108",
+      "simpleName": "UnityEngine.LocalizationModule",
+      "mvid": "c456273d-06ec-4d6c-a551-ea26e3618f98",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.MarshallingModule.dll",
+      "sha256": "a28ac2ad96fe75e17092399b25126f79240873574d4ac00af2cc50e3f8ba50cc",
+      "simpleName": "UnityEngine.MarshallingModule",
+      "mvid": "be668cb4-9f64-406c-b212-1f7a7119b11f",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.MultiplayerModule.dll",
+      "sha256": "24321b94742c6cd7944dda209f6c8ebe7958ad5103e9b03a2d8ab11ef7a0ebb6",
+      "simpleName": "UnityEngine.MultiplayerModule",
+      "mvid": "321472b4-1a9e-4928-9fe5-072bc88e9046",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.NVIDIAModule.dll",
+      "sha256": "05b52f52b240c0cfe1b72fa950d861d75cf10ff53a92d0f4fa8035b9f9860205",
+      "simpleName": "UnityEngine.NVIDIAModule",
+      "mvid": "04a240fc-9d6f-455d-b0f9-8e15222ccc2b",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.ParticleSystemModule.dll",
+      "sha256": "8914ae9d5e4233b5c8e29d4c6db0f0788af51ed094e7d3665cdb12fa154156cc",
+      "simpleName": "UnityEngine.ParticleSystemModule",
+      "mvid": "552b9154-358d-434b-8896-b9856c220295",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.PerformanceReportingModule.dll",
+      "sha256": "70097125cb279694eb5c7e869b9d1845d3c80cbd2405c696af84ad4f02566471",
+      "simpleName": "UnityEngine.PerformanceReportingModule",
+      "mvid": "e27d674e-9d0f-43ea-840a-98756f00c328",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.Physics2DModule.dll",
+      "sha256": "5cc1cdc90d18b2b5497c37f3aa5542d7a1165c9f6752ecb77d475963abbd8b6f",
+      "simpleName": "UnityEngine.Physics2DModule",
+      "mvid": "b717e34a-175d-4756-b479-3eed83813318",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.PhysicsModule.dll",
+      "sha256": "61c389f2cb126641dce60d3b134a09767b6b0e15ccc6c9378bb91b9d358d0db7",
+      "simpleName": "UnityEngine.PhysicsModule",
+      "mvid": "92eab41d-93c6-43d7-b76a-defb82ef7a22",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.PropertiesModule.dll",
+      "sha256": "4da16b02791a4d9953470ae05a92ce333f55c1e6a56bc3f1e3ad2eb84a07e2cd",
+      "simpleName": "UnityEngine.PropertiesModule",
+      "mvid": "99f8773e-9dc9-4f79-adeb-250a53ec90e0",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.RenderAs2DModule.dll",
+      "sha256": "48efd5de425af1d959d7dfaee95ae28e171eeb84048ff1c74870abee0fae11d8",
+      "simpleName": "UnityEngine.RenderAs2DModule",
+      "mvid": "16d8073b-a3bd-415a-9ed6-ef07415eeaf2",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.ScreenCaptureModule.dll",
+      "sha256": "aa39f4631e3d3a80e0e93a86e4334cc2c1ebf21811d45486bc126834051b37d2",
+      "simpleName": "UnityEngine.ScreenCaptureModule",
+      "mvid": "1906ecd4-6859-4e64-a635-84e51574ae09",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.ShaderRuntimeModule.dll",
+      "sha256": "a5d680f9bd0c4790c675497ed6b779e03aedb9e79f878ec0ae1f25db24ffc818",
+      "simpleName": "UnityEngine.ShaderRuntimeModule",
+      "mvid": "3c90e0b0-53d5-4563-9488-9223c3745363",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.SharedInternalsModule.dll",
+      "sha256": "39a5b17be4244cef57ec2e9d93c0fdac7fc06e7bf119e7bd82f65741cb674924",
+      "simpleName": "UnityEngine.SharedInternalsModule",
+      "mvid": "35020580-45e5-4dbb-acd1-1396e4f7a0ea",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.SpriteMaskModule.dll",
+      "sha256": "eb971efa2bdcad8b4ae49bb0db83bbbd770de82714faf58626d1d0a10500d037",
+      "simpleName": "UnityEngine.SpriteMaskModule",
+      "mvid": "3f92a053-d285-4aa0-8506-8a6d875dcf55",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.SpriteShapeModule.dll",
+      "sha256": "d3e31356ff84e8f9618045d89b9e554e4de95df9255dc01354ef3b4744bfa805",
+      "simpleName": "UnityEngine.SpriteShapeModule",
+      "mvid": "6cce77f1-78ec-4d99-ad8e-444cf1d793a8",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.StreamingModule.dll",
+      "sha256": "918aa96ffd31165646ca862f7c64b77ca5f790ae69bf551bb7056a6d3497cb97",
+      "simpleName": "UnityEngine.StreamingModule",
+      "mvid": "2c257ae2-e078-434e-9bff-0984178da1c5",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.SubsystemsModule.dll",
+      "sha256": "1ad7de1f0b7e85009f98f98d3de89eef49dec27e86d0ce02483270432d5cdc62",
+      "simpleName": "UnityEngine.SubsystemsModule",
+      "mvid": "f59e5736-302b-4da6-b273-c21529a991e5",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.TLSModule.dll",
+      "sha256": "ad2904c01371b72dcb1121fcfb9a0fbee63513bca78144e85093da6bc4c814dd",
+      "simpleName": "UnityEngine.TLSModule",
+      "mvid": "c2310090-6fe6-4585-8b8b-56d8b91cb263",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.TerrainModule.dll",
+      "sha256": "9587a744661be73082c59ead3a0883d5f13b702616c74df9dab8e8ee512abe45",
+      "simpleName": "UnityEngine.TerrainModule",
+      "mvid": "ca7f66b0-0078-4015-b3ea-9ed90bf7cef8",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.TerrainPhysicsModule.dll",
+      "sha256": "188296aa48159c6e11aa26296ef8440e020c16983ff0eea43e73113c4c8db19f",
+      "simpleName": "UnityEngine.TerrainPhysicsModule",
+      "mvid": "af587b53-66c2-4fa0-90c9-076f95b75d4b",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.TextCoreFontEngineModule.dll",
+      "sha256": "41410452c073e2df022540dce31b7f9945758efc8bad3cfaf8dffb1fb5e5129e",
+      "simpleName": "UnityEngine.TextCoreFontEngineModule",
+      "mvid": "ccbd30a3-356d-40f1-96d8-3680b5a37f57",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.TextCoreTextEngineModule.dll",
+      "sha256": "0166b0cb55dde507fa01613fe744ee1b6953ceaaa76fb09d9dcbd5820eb4f616",
+      "simpleName": "UnityEngine.TextCoreTextEngineModule",
+      "mvid": "cf6afd3f-3f19-4ff2-ba90-2f4589f2a452",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.TextRenderingModule.dll",
+      "sha256": "cee846fb27d82837d288088dc65e4cecf6e9af4f6194ebfd5b3fdf5ff7209087",
+      "simpleName": "UnityEngine.TextRenderingModule",
+      "mvid": "b072b1e3-5685-4be7-9d83-e848ef80dc9a",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.TilemapModule.dll",
+      "sha256": "c43fb5d1e2c5ae575a90d9ca2caaa3f27666a1b4630816a7a7b1605148398d36",
+      "simpleName": "UnityEngine.TilemapModule",
+      "mvid": "b83e880a-59b9-46d2-a73c-9b1f5fe3ff99",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.UI.dll",
+      "sha256": "9a374c4fd8ba32c530a49894c8a1731fd55e981dbeb0e730728e38e39b364083",
+      "simpleName": "UnityEngine.UI",
+      "mvid": "48c6cbda-64cf-48f2-baba-3a866a9dc380",
+      "assemblyVersion": "1.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.UIElementsModule.dll",
+      "sha256": "3d8abed3886d84511b706cd43c22641036d33c8d3e418ddf0a04bd9655f32c3c",
+      "simpleName": "UnityEngine.UIElementsModule",
+      "mvid": "40906cb9-d819-437f-abd1-f711bd45d217",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.UIModule.dll",
+      "sha256": "de2490c330f92ffd52bbefedec12862bdcda96dbc6a9e0f25b76ce7a45e6e39c",
+      "simpleName": "UnityEngine.UIModule",
+      "mvid": "f7e34bc5-666e-4203-903a-9e561dc4279f",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.UnityAnalyticsCommonModule.dll",
+      "sha256": "d2332415df275df2609805ba2b00547ac0eda64dc4b0b9510c5060b3940f073c",
+      "simpleName": "UnityEngine.UnityAnalyticsCommonModule",
+      "mvid": "1904fa9e-3b89-4560-8856-2996ce9a558c",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.UnityAnalyticsModule.dll",
+      "sha256": "7931eaa10c93bbf82ac82d5cd107e7071018b218b852d4560e4a3425d194662c",
+      "simpleName": "UnityEngine.UnityAnalyticsModule",
+      "mvid": "da3bee14-e641-47a5-9157-3edba6aa0f90",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.UnityConnectModule.dll",
+      "sha256": "cfeb6cd2d75d2d81f794da29ba79fb4f3c61c9687f566939fa9ad97d9bf804ed",
+      "simpleName": "UnityEngine.UnityConnectModule",
+      "mvid": "5dbba845-55b1-4360-8893-b234db0b25e6",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.UnityConsentModule.dll",
+      "sha256": "ffa0292d63a888e46c0ec2ec627cdd3fee762a02ebb40df81aa38cd3ae8aa807",
+      "simpleName": "UnityEngine.UnityConsentModule",
+      "mvid": "d0a70759-9984-4cc8-8db7-70d9b795158a",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.UnityCurlModule.dll",
+      "sha256": "2ae35032049a4e3f383de668ff6d69ca619ffe49787188e888cf1433d60fd3f2",
+      "simpleName": "UnityEngine.UnityCurlModule",
+      "mvid": "44082ec8-c860-4025-af6e-793796cfef10",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.UnityWebRequestAssetBundleModule.dll",
+      "sha256": "2958f392349e43b1b719fc8e00e116e465dea16f6d5effb0d8bd5c75905007cc",
+      "simpleName": "UnityEngine.UnityWebRequestAssetBundleModule",
+      "mvid": "0e3ff83d-055b-4bb5-8a85-f77449f47a07",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.UnityWebRequestAudioModule.dll",
+      "sha256": "ff48d3ec018ed91a0f830a3e8c1850b4e371c94f336ab3fe862089274f69bcc8",
+      "simpleName": "UnityEngine.UnityWebRequestAudioModule",
+      "mvid": "95035a6f-831e-4a23-b4aa-a313ad4b0141",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.UnityWebRequestModule.dll",
+      "sha256": "aa2b7d51d740b1816de6068d2995777bc1d4520e52c99f6fe2f3d7d7a1067bc6",
+      "simpleName": "UnityEngine.UnityWebRequestModule",
+      "mvid": "8bac5d36-cbb5-4c31-bd67-12c4e12e2e72",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.UnityWebRequestTextureModule.dll",
+      "sha256": "56eb5cde65735bfc99576df5753b634c8da2ff01d4477cf79bb210e265d5fe2b",
+      "simpleName": "UnityEngine.UnityWebRequestTextureModule",
+      "mvid": "2337a452-b1dd-4b2c-806c-782309902cce",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.UnityWebRequestWWWModule.dll",
+      "sha256": "1c434bca85fdbc14fb2a122f340fc685b395ba3b953ba62397793b3fd9fd9c39",
+      "simpleName": "UnityEngine.UnityWebRequestWWWModule",
+      "mvid": "b197b857-9574-4072-ab85-7554cee28de9",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.VFXModule.dll",
+      "sha256": "d1bd0e2567df8748771c90344fa96ffdeb0885f7a0f1511c2233fe89940b79f0",
+      "simpleName": "UnityEngine.VFXModule",
+      "mvid": "ef5b9370-b9ab-42aa-b91e-976dd09c16ac",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.VRModule.dll",
+      "sha256": "bd90d689d3afacd5a4d6bbb9144a23537771cf9ee94c0ea414a800108ab71511",
+      "simpleName": "UnityEngine.VRModule",
+      "mvid": "4735bd65-8072-4efc-af9d-6055015225b3",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.VectorGraphicsModule.dll",
+      "sha256": "1e433e76f799cf9f975eb813b3d7bebeaadfd49bda4b28dbec4707960ccdb1d4",
+      "simpleName": "UnityEngine.VectorGraphicsModule",
+      "mvid": "d3d49573-e49a-4b0f-a74b-1a15b94dc0d2",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.VehiclesModule.dll",
+      "sha256": "4b8a245334599528b1986af1512b4ef15fc99f4829ceced2fa1fa82497e66c09",
+      "simpleName": "UnityEngine.VehiclesModule",
+      "mvid": "22a18fd4-639b-415a-a891-6ca1f98a0d7e",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.VideoModule.dll",
+      "sha256": "1b99d7a96c85fb347c6389a694add7d2339f8ba8a6ffcb2ff1dd67b96b41d36d",
+      "simpleName": "UnityEngine.VideoModule",
+      "mvid": "b6cb6c3c-c6c2-4f2a-8c97-0f9a9865d570",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.VirtualTexturingModule.dll",
+      "sha256": "715b3b718cb536b205d7070278ed6373be1e07c5fe963c0f2cce4423a8c35560",
+      "simpleName": "UnityEngine.VirtualTexturingModule",
+      "mvid": "16adf1b0-fd7c-4c65-a3df-4ecbc22899df",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.WindModule.dll",
+      "sha256": "323cce4bb96547db3f25daa3e4c9f7f74cbbb6e4bdf311c4de9116086e5d9d3a",
+      "simpleName": "UnityEngine.WindModule",
+      "mvid": "f65997cc-c3d9-4dc5-a9e3-dd2026cfd964",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.XRModule.dll",
+      "sha256": "8abdb1549cb454198fe4ea93e55ed58bd62510b87808f42cf0922a07d8354cc1",
+      "simpleName": "UnityEngine.XRModule",
+      "mvid": "1f8e04c0-7816-4a6b-af4f-c2e3e9d0f01b",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/UnityEngine.dll",
+      "sha256": "c0a72211ecf3cb2cd8185f866792c6a66260ed4799886c1ec4ded0e2182fb6f8",
+      "simpleName": "UnityEngine",
+      "mvid": "1a9ae286-a00b-459b-82e4-abe3d797e873",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/VRM.dll",
+      "sha256": "adff24a006841fd43a0b882c43d933d391f3b0a0a7beebc238b4e210879f11ef",
+      "simpleName": "VRM",
+      "mvid": "3dee3cfc-6ed7-4246-bc55-db9d96df53db",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/VRM10.MToon10.dll",
+      "sha256": "abdcd3bd01415064dd9bece538df2e1e756277a547083db62e501c1192e9ed5d",
+      "simpleName": "VRM10.MToon10",
+      "mvid": "2c63198e-db0e-469f-81f9-d8b4ec7fdc83",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/VRM10.dll",
+      "sha256": "a7310df98ee5873d0f88d3230b869e66efc609ba99b5e5ad92b06f0c13f1ca94",
+      "simpleName": "VRM10",
+      "mvid": "41887ff2-68ab-49e9-83c8-ff51339ecc2f",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/VrmLib.dll",
+      "sha256": "5c8983eee5cbd065acc0a53c2922df9183826648ce101a89c413d3404e989f1e",
+      "simpleName": "VrmLib",
+      "mvid": "f2875ac1-f2a0-427c-b7da-a2c6b86df717",
+      "assemblyVersion": "0.0.0.0"
+    },
+    {
+      "path": "Managed/mscorlib.dll",
+      "sha256": "7db77b17bc71df253de87136fb3f28162b773ba50ecde99e871c7827cab1d968",
+      "simpleName": "mscorlib",
+      "mvid": "d094af3c-90ff-46d2-9f9f-86b62f6117c3",
+      "assemblyVersion": "4.0.0.0"
+    },
+    {
+      "path": "Managed/netstandard.dll",
+      "sha256": "6ae62e082dc494a2433984177f60ca4db5fae69b1f360a8b33754172b310b8c5",
+      "simpleName": "netstandard",
+      "mvid": "3484a94e-547c-4c6b-a5ba-7f3667acc005",
+      "assemblyVersion": "2.1.0.0"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "id": "ModsBase",
+  "guid": "com.dojinshishop.modsbase",
+  "project": "src/ModsBase/Runtime/DojinshiShop.ModsBase.Runtime.csproj",
+  "versionProperty": "ModsBaseVersion",
+  "installDirectory": "BepInEx/plugins/DojinshiShop.ModsBase",
+  "dlls": ["DojinshiShop.ModsBase.Domain.dll", "DojinshiShop.ModsBase.Runtime.dll"],
+  "dependencies": {},
+  "profile": "scripts/smoke/profiles/modsbase-boot.json",
+  "description": "Shared runtime for Doujin Shop Simulator mods."
+}

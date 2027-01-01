@@ -1,0 +1,423 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
+using System.Reflection.Emit;
+using DojinshiShop.ModsBase.Runtime.Hosting;
+using DojinshiShop.ModsBase.Runtime.Patching;
+using DojinshiShop.ModsBase.Runtime.Resources.Scopes;
+using HarmonyLib;
+using Hshop;
+using Hshop.Game;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+namespace DojinshiShop.ZeroDay.Contexts.CounterGoodsLayout;
+
+public sealed class CounterGoodsLayoutModule : IModModule
+{
+    private static int s_suspended;
+    private static PatchAdmission? s_admission;
+
+    [ThreadStatic]
+    private static ScanTransition? s_scan;
+
+    private static bool CanPatch => s_suspended == 0 && s_admission?.IsOpen != false;
+
+    public string Id => "CounterGoodsLayout";
+
+    public string Description => "Arrange checkout goods in separate counter and bagging zones.";
+
+    public bool DefaultEnabled => true;
+
+    public void Bind(IModConfig config)
+    {
+        RegisterCounterWidth.Enabled = config.Bind(
+            Id,
+            "WidenRegisterCounter",
+            true,
+            new BepInEx.Configuration.ConfigDescription(
+                "Widen the checkout tabletop and move the POS and scanner to the side."
+            )
+        );
+    }
+
+    public PatchPlan CreatePatchPlan()
+    {
+        var plan = new PatchPlan(static admission => s_admission = admission);
+        foreach (var (target, prefix, postfix) in CheckoutPatches())
+        {
+            bool scan = string.Equals(
+                target.Name,
+                nameof(Register.ScanOne),
+                StringComparison.Ordinal
+            );
+            plan.Patch(
+                target,
+                prefix is null ? null : new HarmonyMethod(prefix),
+                scan ? null : new HarmonyMethod(postfix),
+                transpiler: scan
+                    ? new HarmonyMethod(typeof(CounterGoodsLayoutModule), nameof(ScanHandoff))
+                    : null,
+                finalizer: scan ? new HarmonyMethod(postfix) : null
+            );
+        }
+
+        plan.Postfix(
+            AccessTools.DeclaredMethod(typeof(CounterMove), nameof(CounterMove.Go)),
+            CounterMovePatches.AfterGo
+        );
+        plan.Prefix(
+            AccessTools.DeclaredMethod(typeof(CounterMove), nameof(CounterMove.Update)),
+            CounterMovePatches.BeforeMoveUpdate
+        );
+        MethodInfo apply = AccessTools.DeclaredMethod(
+            typeof(RegisterLayout),
+            nameof(RegisterLayout.Apply)
+        );
+        plan.Prefix(apply, RegisterCounterWidth.BeforeApply);
+        plan.Postfix(apply, RegisterCounterWidth.AfterApply);
+        plan.Postfix(
+            AccessTools.DeclaredMethod(typeof(RegisterMode), nameof(RegisterMode.TargetPose)),
+            (RegisterCounterWidth.CameraPostfix)RegisterCounterWidth.AfterCamera
+        );
+        return plan;
+    }
+
+    public void Activate(TeardownScope scope)
+    {
+        scope.Register(RegisterCounterWidth.RestoreAll);
+        SceneManager.sceneUnloaded += RegisterCounterWidth.OnSceneUnloaded;
+        scope.Register(static () =>
+            SceneManager.sceneUnloaded -= RegisterCounterWidth.OnSceneUnloaded
+        );
+        scope.Register(RegisterGoods.Drain);
+    }
+
+    internal static IDisposable Suspend()
+    {
+        var scope = new TeardownScope();
+        s_suspended++;
+        scope.Register(static () => s_suspended--);
+        return scope;
+    }
+
+    internal static (
+        MethodInfo Target,
+        MethodInfo? Prefix,
+        MethodInfo Postfix
+    )[] CheckoutPatches() =>
+        [
+            Resolve(
+                nameof(Register.Begin),
+                [typeof(CustomerAgent), typeof(List<Product>)],
+                nameof(BeforeBegin),
+                nameof(AfterBegin)
+            ),
+            Resolve(
+                nameof(Register.ScanOne),
+                [typeof(CounterItem), typeof(bool)],
+                nameof(BeforeScan),
+                nameof(AfterScan)
+            ),
+            Resolve(
+                nameof(Register.Clear),
+                [typeof(bool), typeof(bool)],
+                nameof(BeforeClear),
+                nameof(AfterClear)
+            ),
+        ];
+
+    private static (MethodInfo Target, MethodInfo? Prefix, MethodInfo Postfix) Resolve(
+        string method,
+        Type[] arguments,
+        string? prefix,
+        string postfix
+    ) =>
+        (
+            AccessTools.DeclaredMethod(typeof(Register), method, arguments)
+                ?? throw new MissingMethodException(typeof(Register).FullName, method),
+            prefix is not null
+                ? AccessTools.DeclaredMethod(typeof(CounterGoodsLayoutModule), prefix)
+                    ?? throw new MissingMethodException(
+                        typeof(CounterGoodsLayoutModule).FullName,
+                        prefix
+                    )
+                : null,
+            AccessTools.DeclaredMethod(typeof(CounterGoodsLayoutModule), postfix)
+                ?? throw new MissingMethodException(
+                    typeof(CounterGoodsLayoutModule).FullName,
+                    postfix
+                )
+        );
+
+    private sealed record BeginTransition(CheckoutSession? Session, Product[]? Basket);
+
+    private sealed class ScanTransition(
+        Register register,
+        CheckoutSession session,
+        CheckoutLine line,
+        CounterItem item
+    )
+    {
+        internal ScanTransition? Previous { get; } = s_scan;
+        internal Register Register { get; } = register;
+        internal CheckoutSession Session { get; } = session;
+        internal CheckoutLine Line { get; } = line;
+        internal int Index { get; } = item.line;
+        internal CounterItem Item { get; } = item;
+        internal Product Product { get; } = item.product;
+        internal CounterMoveAdapter.MotionIdentity Motion { get; set; } =
+            CounterMoveAdapter.CaptureMotion(item);
+        internal bool ForeignMotion { get; set; }
+    }
+
+    private static void BeforeBegin(
+        Register __instance,
+        List<Product>? basket,
+        out BeginTransition? __state
+    ) => __state = CanPatch ? new(__instance.Session, basket?.ToArray()) : null;
+
+    private static void AfterBegin(
+        Register __instance,
+        bool __runOriginal,
+        bool __result,
+        BeginTransition? __state
+    )
+    {
+        if (
+            CanPatch
+            && __runOriginal
+            && __result
+            && __state?.Basket is { } basket
+            && !ReferenceEquals(__instance.Session, __state.Session)
+            && __instance.items.Count == basket.Length
+            && BasketMatches(__instance, basket)
+        )
+        {
+            RegisterGoods.Begin(__instance);
+        }
+    }
+
+    private static bool BasketMatches(Register register, Product[] basket)
+    {
+        foreach (CounterItem item in register.items)
+        {
+            if (
+                item == null
+                || (uint)item.line >= (uint)basket.Length
+                || !ReferenceEquals(item.product, basket[item.line])
+            )
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static void BeforeScan(
+        Register __instance,
+        CounterItem? it,
+        out ScanTransition? __state
+    )
+    {
+        CheckoutSession? session = __instance.Session;
+        __state =
+            CanPatch
+            && RegisterGoods.OwnsGoods(__instance)
+            && session is not null
+            && it != null
+            && it.product != null
+            && (uint)it.line < (uint)session.Lines.Count
+            && !session.Lines[it.line].scanned
+                ? new(__instance, session, session.Lines[it.line], it)
+                : null;
+        if (__state is not null)
+        {
+            s_scan = __state;
+        }
+    }
+
+    [SuppressMessage(
+        "Design",
+        "CA1031",
+        Justification = "Post-scan recovery preserves any primary checkout error."
+    )]
+    private static Exception? AfterScan(
+        Register __instance,
+        CounterItem? it,
+        bool __runOriginal,
+        ScanTransition? __state,
+        Exception? __exception
+    )
+    {
+        if (__state is null)
+        {
+            return __exception;
+        }
+
+        s_scan = __state.Previous;
+        try
+        {
+            ReconcileScan(__instance, it, __runOriginal, __state);
+        }
+        catch (Exception error)
+        {
+            if (__exception is null)
+            {
+                return error;
+            }
+
+            __exception.Data["CounterGoodsLayout.ScanRecovery"] = error;
+        }
+
+        return __exception;
+    }
+
+    private static void ReconcileScan(
+        Register register,
+        CounterItem? item,
+        bool ran,
+        ScanTransition scan
+    )
+    {
+        if (
+            CanPatch
+            && ran
+            && scan.Line.scanned
+            && ReferenceEquals(scan.Session, register.Session)
+            && item != null
+            && ReferenceEquals(item, scan.Item)
+            && item.line == scan.Index
+            && (uint)item.line < (uint)scan.Session.Lines.Count
+            && ReferenceEquals(item.product, scan.Product)
+            && ReferenceEquals(scan.Line, scan.Session.Lines[item.line])
+        )
+        {
+            if (scan.ForeignMotion || !CounterMoveAdapter.CaptureMotion(item).Matches(scan.Motion))
+            {
+                RegisterGoods.Clear(register);
+                return;
+            }
+
+            RegisterGoods.Scan(register, item);
+        }
+    }
+
+    private static void BeforeClear(Register __instance, out CheckoutSession? __state) =>
+        __state = __instance.Session;
+
+    private static void AfterClear(
+        Register __instance,
+        bool __runOriginal,
+        CheckoutSession? __state
+    )
+    {
+        if (CanPatch && __runOriginal && __state is not null && __instance.Session is null)
+        {
+            RegisterGoods.Clear(__instance);
+        }
+    }
+
+    private static List<CodeInstruction> ScanHandoff(IEnumerable<CodeInstruction> instructions) =>
+        PatchInstructions.Rewrite(
+            instructions,
+            s_admission,
+            nameof(ScanHandoff),
+            RewriteScanHandoff
+        );
+
+    private static List<CodeInstruction> RewriteScanHandoff(List<CodeInstruction> body)
+    {
+        MethodInfo scan = AccessTools.DeclaredMethod(
+            typeof(CheckoutSession),
+            nameof(CheckoutSession.Scan)
+        );
+        MethodInfo stop = AccessTools.DeclaredMethod(typeof(CounterMove), nameof(CounterMove.Stop));
+        MethodInfo go = AccessTools.DeclaredMethod(typeof(CounterMove), nameof(CounterMove.Go));
+        int scanIndex = PatchInstructions.RequireSingle(
+            body,
+            code => code.Calls(scan),
+            "checkout line commit"
+        );
+        int stopIndex = PatchInstructions.RequireSingle(
+            body,
+            code => code.Calls(stop),
+            "checkout stop before bagging"
+        );
+        int goIndex = PatchInstructions.RequireSingle(
+            body,
+            code => code.Calls(go),
+            "checkout bagging move"
+        );
+        PatchInstructions.Require(
+            stopIndex > scanIndex
+                && goIndex > stopIndex
+                && body[scanIndex + 1].opcode.FlowControl == FlowControl.Cond_Branch,
+            "checkout scan and stop order"
+        );
+        body[goIndex].ReplaceWithCall(GoAtScan);
+        body[stopIndex].ReplaceWithCall(StopAtScan);
+        PatchInstructions.InsertBefore(
+            body,
+            stopIndex,
+            new CodeInstruction(OpCodes.Ldarg_0),
+            new CodeInstruction(OpCodes.Ldarg_1)
+        );
+        return body;
+    }
+
+    private static void StopAtScan(GameObject go, Register register, CounterItem item)
+    {
+        if (
+            s_scan is { } scan
+            && ReferenceEquals(scan.Register, register)
+            && ReferenceEquals(scan.Item, item)
+        )
+        {
+            scan.ForeignMotion = !CounterMoveAdapter.CaptureMotion(item).Matches(scan.Motion);
+            if (scan.ForeignMotion)
+            {
+                return;
+            }
+        }
+
+        if (CanPatch)
+        {
+            RegisterGoods.StopAtScan(go, register, item);
+        }
+        else
+        {
+            CounterMove.Stop(go);
+        }
+    }
+
+    private static CounterMove? GoAtScan(
+        GameObject go,
+        Vector3 to,
+        Quaternion rotation,
+        float time,
+        float delay,
+        float lift
+    )
+    {
+        ScanTransition? scan = s_scan;
+        if (
+            scan is { } active
+            && (active.ForeignMotion || RegisterGoods.HasLayoutMotion(active.Register, active.Item))
+            && ReferenceEquals(active.Item.gameObject, go)
+        )
+        {
+            return null;
+        }
+
+        CounterMove? move = CounterMove.Go(go, to, rotation, time, delay, lift);
+        if (scan is not null && ReferenceEquals(scan.Item.gameObject, go))
+        {
+            scan.Motion = CounterMoveAdapter.CaptureMotion(scan.Item);
+        }
+
+        return move;
+    }
+}

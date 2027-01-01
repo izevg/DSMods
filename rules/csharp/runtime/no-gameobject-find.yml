@@ -1,0 +1,11 @@
+id: csharp-no-gameobject-find
+language: csharp
+severity: error
+message: "Avoid GameObject.Find in runtime mods; use direct references or game registries."
+files:
+  - "src/**/*.cs"
+rule:
+  any:
+    - pattern: "GameObject.Find($$$)"
+    - pattern: "Object.FindObjectOfType($$$)"
+    - pattern: "UnityEngine.Object.FindObjectOfType($$$)"

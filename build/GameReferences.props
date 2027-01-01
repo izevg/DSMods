@@ -1,0 +1,38 @@
+<Project>
+  <PropertyGroup>
+    <ShippingRefsDir Condition="'$(DOJINSHI_SHIPPING_REFS)' != ''">$(DOJINSHI_SHIPPING_REFS)</ShippingRefsDir>
+    <_ShippingRefsVerifier>$(MSBuildThisFileDirectory)../scripts/refs/verify-shipping-refs.py</_ShippingRefsVerifier>
+  </PropertyGroup>
+  <Target Name="GeneratePluginVersion" BeforeTargets="CoreCompile" DependsOnTargets="ResolveReferences"
+          Condition="'$(PluginDomainName)' != ''">
+    <ItemGroup>
+      <_PluginDomainReference Include="@(ReferencePath)" Condition="'%(Filename)' == '$(PluginDomainName)'" />
+    </ItemGroup>
+    <Error Condition="'@(_PluginDomainReference->Count())' != '1'" Text="Expected exactly one resolved Domain DLL for $(AssemblyName)." />
+    <GetFileHash Files="@(_PluginDomainReference)" Algorithm="SHA256">
+      <Output TaskParameter="Items" ItemName="_PluginDomainHash" />
+    </GetFileHash>
+    <PropertyGroup>
+      <_PluginVersionFile>$(IntermediateOutputPath)PluginVersion.g.cs</_PluginVersionFile>
+      <_PluginDomainSha>@(_PluginDomainHash->'%(FileHash)')</_PluginDomainSha>
+    </PropertyGroup>
+    <WriteLinesToFile
+      File="$(_PluginVersionFile)"
+      Lines="[assembly: System.Reflection.AssemblyMetadata(&quot;DojinshiShop.Package.DomainSha256&quot;, &quot;$(_PluginDomainSha)&quot;)] namespace $(PluginVersionNamespace) { internal static class PluginVersion { internal const string Value = &quot;$(Version)&quot;%3B internal const string MinSdk = &quot;$(ZeroDayMinModsBaseVersion)&quot;%3B } }"
+      Overwrite="true"
+      WriteOnlyWhenDifferent="true"
+    />
+    <ItemGroup>
+      <Compile Include="$(_PluginVersionFile)" />
+      <FileWrites Include="$(_PluginVersionFile)" />
+    </ItemGroup>
+  </Target>
+  <Target Name="VerifyShippingReferences" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="'$(ShippingRefsDir)' == ''"
+           Text="Set ShippingRefsDir or DOJINSHI_SHIPPING_REFS to a verified offline shipping-reference snapshot." />
+    <Error Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('$(ShippingRefsDir)', '[;\r\n]'))"
+           Text="The shipping-reference snapshot path must not contain semicolons or line breaks." />
+    <Exec Command="python3 -B &quot;$(_ShippingRefsVerifier)&quot;"
+          EnvironmentVariables="DOJINSHI_SHIPPING_REFS=$(ShippingRefsDir)" />
+  </Target>
+</Project>

@@ -1,0 +1,11 @@
+{
+  "id": "ZeroDay",
+  "guid": "com.dojinshishop.zeroday",
+  "project": "src/Mods/ZeroDay/Plugin/DojinshiShop.ZeroDay.csproj",
+  "versionProperty": "ZeroDayVersion",
+  "installDirectory": "BepInEx/plugins/DojinshiShop.ZeroDay",
+  "dlls": ["DojinshiShop.ZeroDay.Domain.dll", "DojinshiShop.ZeroDay.dll"],
+  "dependencies": {"ModsBase": "ZeroDayMinModsBaseVersion"},
+  "profile": "scripts/smoke/profiles/zero-day-release.json",
+  "description": "Seven fixes for Doujin Shop Simulator."
+}

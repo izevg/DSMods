@@ -1,0 +1,28 @@
+name: Retrieve private shipping references
+description: Download and verify the locked input without uploading it as an artifact.
+inputs:
+  url:
+    description: Private HTTPS URL to a ZIP containing the locked Managed and BepInEx/core files.
+    required: false
+  token:
+    description: GitHub token with read access to a private release asset.
+    required: false
+outputs:
+  snapshot:
+    description: Absolute path to the verified reference snapshot.
+    value: ${{ steps.refs.outputs.snapshot }}
+runs:
+  using: composite
+  steps:
+    - id: refs
+      shell: bash
+      env:
+        SHIPPING_REFS_URL: ${{ inputs.url }}
+        SHIPPING_REFS_TOKEN: ${{ inputs.token }}
+      run: |
+        if [[ -z "$SHIPPING_REFS_URL" ]]; then
+          echo "Private shipping input is unavailable." >&2
+          exit 1
+        fi
+        snapshot="$(python3 -B scripts/refs/fetch-ci-snapshot.py "$RUNNER_TEMP/dojinshi-shipping-refs")"
+        printf 'snapshot=%s\n' "${snapshot%$'\r'}" >> "$GITHUB_OUTPUT"

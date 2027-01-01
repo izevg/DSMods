@@ -1,0 +1,33 @@
+using DojinshiShop.ModsBase.Runtime.Hosting;
+using DojinshiShop.ModsBase.Runtime.Patching;
+using DojinshiShop.ModsBase.Runtime.Resources.Scopes;
+
+namespace DojinshiShop.ZeroDay.Contexts.NpcRobotAi;
+
+public sealed class NpcRobotAiModule : IModModule
+{
+    internal static PatchAdmission? Admission { get; private set; }
+
+    internal static bool CanPatch => Admission?.IsOpen != false;
+
+    public string Id => "NpcRobotAi";
+
+    public string Description => "Robot vacuum navigation, staff restocking and customer queues.";
+
+    public bool DefaultEnabled => true;
+
+    public void Bind(IModConfig config) { }
+
+    public PatchPlan CreatePatchPlan()
+    {
+        var plan = new PatchPlan(static admission => Admission = admission);
+        RobotVacPatches.Declare(plan);
+        RobotDockPatches.Declare(plan);
+        StaffPatches.Declare(plan);
+        StaffCarryReturn.Declare(plan);
+        QueuePatches.Declare(plan);
+        return plan;
+    }
+
+    public void Activate(TeardownScope scope) { }
+}

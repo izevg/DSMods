@@ -1,0 +1,11 @@
+id: csharp-no-empty-catch
+language: csharp
+severity: error
+message: "Empty catch block swallows errors silently. Log or handle the exception explicitly."
+files:
+  - "src/**/*.cs"
+rule:
+  kind: catch_clause
+  has:
+    kind: block
+    regex: '^\{\s*\}$'
