@@ -46,7 +46,7 @@ internal static class LoaderCases
         switch (name)
         {
             case "loader-base-only":
-                Verify(Assembly.LoadFile(basePath), plugins, BaseEntry, "0.1.0", BaseDomain);
+                Verify(Assembly.LoadFile(basePath), plugins, BaseEntry, BaseDomain);
                 return;
             case "loader-base-first":
             case "loader-linked-parent":
@@ -55,14 +55,7 @@ internal static class LoaderCases
             case "loader-linked-subdirectory":
             case "loader-linked-domain":
                 Reject(
-                    () =>
-                        Verify(
-                            Assembly.LoadFile(basePath),
-                            plugins,
-                            BaseEntry,
-                            "0.1.0",
-                            BaseDomain
-                        ),
+                    () => Verify(Assembly.LoadFile(basePath), plugins, BaseEntry, BaseDomain),
                     typeof(IOException)
                 );
                 return;
@@ -74,59 +67,31 @@ internal static class LoaderCases
                 Reject(() => Assembly.Load(BaseEntry), typeof(FileNotFoundException));
                 return;
             case "loader-missing-zero":
-                Verify(Assembly.LoadFile(basePath), plugins, BaseEntry, "0.1.0", BaseDomain);
+                Verify(Assembly.LoadFile(basePath), plugins, BaseEntry, BaseDomain);
                 Reject(() => Assembly.Load(ZeroEntry), typeof(FileNotFoundException));
                 return;
             case "loader-missing-base-domain":
                 Reject(
-                    () =>
-                        Verify(
-                            Assembly.LoadFile(basePath),
-                            plugins,
-                            BaseEntry,
-                            "0.1.0",
-                            BaseDomain
-                        ),
+                    () => Verify(Assembly.LoadFile(basePath), plugins, BaseEntry, BaseDomain),
                     typeof(FileNotFoundException)
                 );
                 return;
             case "loader-missing-zero-domain":
                 Reject(
-                    () =>
-                        Verify(
-                            Assembly.LoadFile(zeroPath),
-                            plugins,
-                            ZeroEntry,
-                            "0.1.0",
-                            ZeroDomain
-                        ),
+                    () => Verify(Assembly.LoadFile(zeroPath), plugins, ZeroEntry, ZeroDomain),
                     typeof(FileNotFoundException)
                 );
                 return;
             case "loader-duplicate":
                 Reject(
-                    () =>
-                        Verify(
-                            Assembly.LoadFile(basePath),
-                            plugins,
-                            BaseEntry,
-                            "0.1.0",
-                            BaseDomain
-                        ),
+                    () => Verify(Assembly.LoadFile(basePath), plugins, BaseEntry, BaseDomain),
                     typeof(FileLoadException)
                 );
                 return;
             case "loader-mixed":
                 RewriteMvid(domainPath);
                 Reject(
-                    () =>
-                        Verify(
-                            Assembly.LoadFile(basePath),
-                            plugins,
-                            BaseEntry,
-                            "0.1.0",
-                            BaseDomain
-                        ),
+                    () => Verify(Assembly.LoadFile(basePath), plugins, BaseEntry, BaseDomain),
                     typeof(FileLoadException)
                 );
                 return;
@@ -135,14 +100,7 @@ internal static class LoaderCases
                 RewriteMvid(stale);
                 Assembly.LoadFile(stale);
                 Reject(
-                    () =>
-                        Verify(
-                            Assembly.LoadFile(basePath),
-                            plugins,
-                            BaseEntry,
-                            "0.1.0",
-                            BaseDomain
-                        ),
+                    () => Verify(Assembly.LoadFile(basePath), plugins, BaseEntry, BaseDomain),
                     typeof(FileLoadException)
                 );
                 return;
@@ -153,17 +111,11 @@ internal static class LoaderCases
 
     private static void VerifyPair(Assembly @base, Assembly zero, string plugins)
     {
-        Verify(@base, plugins, BaseEntry, "0.1.0", BaseDomain);
-        Verify(zero, plugins, ZeroEntry, "0.1.0", ZeroDomain);
+        Verify(@base, plugins, BaseEntry, BaseDomain);
+        Verify(zero, plugins, ZeroEntry, ZeroDomain);
     }
 
-    private static void Verify(
-        Assembly entry,
-        string plugins,
-        string entryName,
-        string version,
-        string domain
-    )
+    private static void Verify(Assembly entry, string plugins, string entryName, string domain)
     {
         Assembly sdk = string.Equals(entryName, BaseEntry, StringComparison.Ordinal)
             ? entry
@@ -173,6 +125,7 @@ internal static class LoaderCases
                 throwOnError: true
             )
             .GetMethod("VerifyPackage", Static);
+        string version = entry.GetName().Version.ToString(3);
         var bound = (Assembly)verify.Invoke(null, [entry, plugins, entryName, version, domain]);
         Program.VerifyPath(bound, Path.GetDirectoryName(entry.Location), domain + ".dll");
     }

@@ -4,7 +4,7 @@ ZeroDay works alongside CustomItems. We tested both mods together in the game un
 
 ## Install them together
 
-1. Install BepInEx and `DojinshiShop-AllInOne-v0.1.0.zip` using the guide for your system. [Windows](windows.md) · [Linux and Steam Deck](linux-steam-deck.md)
+1. Install BepInEx and the AllInOne ZIP using the guide for your system. [Windows](windows.md) · [Linux and Steam Deck](linux-steam-deck.md)
 2. Install CustomItems as usual. Unzip its download into the game folder next to `DoujinShopSimulator.exe`. [Rantark's CustomItems v1.14.1 release](https://github.com/Rantark/doujin-shop-custom-items/releases/tag/v1.14.1)
 3. Check that each mod has its own folder directly inside `BepInEx/plugins/`, then start the game from Steam.
 

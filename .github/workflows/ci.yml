@@ -20,7 +20,7 @@ jobs:
         run: |
           ./scripts/check-all.sh --pure
           python3 -B scripts/quality/check-rule-4-8.py --root .
-          pyscn check --select complexity --max-complexity 8 scripts/quality scripts/smoke scripts/package
+          pyscn check --select complexity --max-complexity 8 scripts/quality scripts/smoke scripts/package scripts/refs .github/scripts
           csharpier check src tests
           python3 -B scripts/quality/check-public-docs.py --root .
   full:

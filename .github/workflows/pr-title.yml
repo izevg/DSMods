@@ -1,0 +1,26 @@
+name: pr-title
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  title:
+    name: conventional title
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check the pull request title
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          types='feat|fix|perf|docs|chore|ci|test|refactor|style|build'
+          if printf '%s' "$TITLE" | grep -Eq "^($types)(\([a-z0-9._/-]+\))?!?: [^[:space:]].*$"; then
+            echo "ok: $TITLE"
+          else
+            echo "::error title=Pull request title::Use 'type(scope)!: description' with type one of: ${types//|/, }."
+            exit 1
+          fi

@@ -14,7 +14,17 @@ namespace DojinshiShop.ZeroDay;
 
 internal static class ZeroDayStartup
 {
-    internal const string MaxSdk = "0.2.0";
+    internal static string MaxSdk { get; } = GetSdkUpperBound();
+
+    private static string GetSdkUpperBound()
+    {
+        var minimum = new Version(PluginVersion.MinSdk);
+        var upperBound =
+            minimum.Major == 0
+                ? new Version(0, minimum.Minor + 1, 0)
+                : new Version(minimum.Major + 1, 0, 0);
+        return upperBound.ToString();
+    }
 
     internal static void Preflight()
     {

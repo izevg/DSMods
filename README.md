@@ -5,12 +5,12 @@ ZeroDay gives Doujin Shop Simulator a roomier checkout and a darker night sky, s
 ## Quick install
 
 1. In Steam, open the game's **Properties**, choose **Installed Files**, then click **Browse**. Download `BepInEx_win_x64_5.4.23.6.zip` and extract its contents into that folder, next to `DoujinShopSimulator.exe`. BepInEx lets the game load mods. [BepInEx 5.4.23.6 release](https://github.com/BepInEx/BepInEx/releases/tag/v5.4.23.6)
-2. Download `DojinshiShop-AllInOne-v0.1.0.zip` from [the latest release](https://github.com/izevg/DSMods/releases/latest) and extract it into the same game folder. If you prefer separate downloads, extract `DojinshiShop-ModsBase-v0.1.0.zip` first and `DojinshiShop-ZeroDay-v0.1.0.zip` second.
+2. Open the latest release and download `DojinshiShop-AllInOne-v*.zip`. The `*` stands for the release version. Extract it into the same game folder. If you prefer separate downloads, extract `DojinshiShop-ModsBase-v*.zip` first and `DojinshiShop-ZeroDay-v*.zip` second. [Latest release](https://github.com/izevg/DSMods/releases/latest)
 3. Launch the game from Steam. On Linux or Steam Deck, first open the game's **Properties**, select **General**, and paste `WINEDLLOVERRIDES="winhttp=n,b" %command%` into **Launch Options**.
 
 [Windows](docs/install/windows.md) · [Linux and Steam Deck](docs/install/linux-steam-deck.md) · [Using with CustomItems](docs/install/customitems.md) · [Settings and uninstall](docs/install/uninstall-and-config.md)
 
-## What ZeroDay 0.1.0 fixes
+## What ZeroDay fixes
 
 - Checkout has a wider counter and separate space for scanned goods, so books are less likely to end up hidden under boxes. Tapestries roll up at the register to leave more room.
 - Shadows fade more smoothly around shelves and card racks. The sky gets dark at night instead of glowing white.

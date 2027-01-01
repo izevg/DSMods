@@ -26,7 +26,8 @@ PROHIBITED = {
         "\u24c2\u2b05-\u2b07\u2b1b\u2b1c\u2b50\u2b55\u3030\u303d\u3297\u3299\ufe0f\u20e3]"
     ),
 }
-ASSET = re.compile(r"\b(?:DojinshiShop-[\w-]+-v[\w.-]+|BepInEx_win_x64_[\w.-]+)\.zip\b")
+ASSET = re.compile(r"\b(?:DojinshiShop-[\w-]+-v(?:\*|[\w.-]+)|BepInEx_win_x64_[\w.-]+)\.zip\b")
+MOD_VERSION = re.compile(r"(?<=-v)[0-9]+(?:\.[0-9]+){2}(?=\.zip$)")
 LINK = re.compile(r"\]\(\s*(?:<([^>\n]+)>|([^\s)]+))|^\s*\[[^]]+\]:\s*(?:<([^>\n]+)>|(\S+))", re.M)
 FENCED = re.compile(r"^ {0,3}(?:~~~+|```+).*?\n.*?^ {0,3}(?:~~~+|```+)[ \t]*$", re.M | re.S)
 HEADING = re.compile(r"^ {0,3}#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$", re.M)
@@ -40,11 +41,10 @@ def files(root):
     return [root / "README.md", *(root / name for name in paths if name)]
 
 
-def release_assets(root, mods, release):
+def release_assets(root, mods):
     game = load_json(root / "build/shipping-refs.lock.json")
     return {
-        *(zip_name(name, mod["version"]) for name, mod in mods.items()),
-        zip_name("AllInOne", release["version"]),
+        *(zip_name(name, "*") for name in (*mods, "AllInOne")),
         f"BepInEx_win_x64_{game['loaderVersion']}.zip",
     }
 
@@ -82,19 +82,23 @@ def style_problems(text, public):
             yield f"line {text.count(chr(10), 0, match.start()) + 1}: {label}"
 
 
-def asset_problems(text, assets, readme):
+def asset_problems(text, assets, readme, player_guide):
     found = set(ASSET.findall(text))
+    if not player_guide:
+        # Architecture documents can describe the artifacts of a specific release.
+        found = {MOD_VERSION.sub("*", name) for name in found}
     for name in sorted(found - assets):
         yield f"unexpected release asset: {name}"
     if readme:
         for name in sorted(assets - found):
-            yield f"missing Fast Path asset: {name}"
+            yield f"missing quick install asset: {name}"
 
 
 def inspect(root, path, assets, public):
     text = path.read_text(encoding="utf-8")
+    readme = path == root / "README.md"
     yield from style_problems(text, public)
-    yield from asset_problems(text, assets, path == root / "README.md")
+    yield from asset_problems(text, assets, readme, readme or path.is_relative_to(root / "docs/install"))
     for match in LINK.finditer(FENCED.sub("", text)):
         link = next(value for value in match.groups() if value is not None)
         if problem := link_problem(root, path, link):
@@ -107,7 +111,7 @@ def validate(root, *, public=False, repository="", tag=None):
         verify_publisher(release["publisher"], repository or origin_repository(root), public=True)
     if tag is not None:
         verify_tag(release, tag)
-    assets = release_assets(root, mods, release)
+    assets = release_assets(root, mods)
     paths = files(root)
     problems = [
         f"{path.relative_to(root)}: {problem}"

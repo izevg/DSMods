@@ -2,7 +2,7 @@
 
 1. Close the game. In your Steam Library, right-click Doujin Shop Simulator, choose **Properties**, then open **Installed Files** and click **Browse**. This opens the game folder with `DoujinShopSimulator.exe` in it.
 2. Download `BepInEx_win_x64_5.4.23.6.zip` and extract its contents into the game folder. You should see `winhttp.dll` next to `DoujinShopSimulator.exe`. [BepInEx 5.4.23.6 release](https://github.com/BepInEx/BepInEx/releases/tag/v5.4.23.6)
-3. Download `DojinshiShop-AllInOne-v0.1.0.zip` from the mod's release files and extract it into the same game folder. Let Windows merge the two `BepInEx` folders.
+3. Download `DojinshiShop-AllInOne-v*.zip`, where `*` is the release version. Extract it into the same game folder and let Windows merge the two `BepInEx` folders. [Latest release](https://github.com/izevg/DSMods/releases/latest)
 4. Start the game from Steam.
 5. Open `BepInEx/LogOutput.log` in the game folder. Look for `BASE_READY` and `MOD_READY` to check that ModsBase and ZeroDay started.
 
@@ -17,5 +17,5 @@
 To check the mod ZIP, open PowerShell in your downloads folder and compare the result with the matching line in the release's `SHA256SUMS.txt`.
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\DojinshiShop-AllInOne-v0.1.0.zip
+Get-FileHash -Algorithm SHA256 .\DojinshiShop-AllInOne-v*.zip
 ```
