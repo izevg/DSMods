@@ -39,9 +39,21 @@ def snapshot_request(url):
     return request
 
 
+def write_locked_member(archive, info, target, entry):
+    mode = stat.S_IFMT(info.external_attr >> 16)
+    if mode not in (0, stat.S_IFREG) or info.external_attr & 0x10:
+        raise ValueError("non-regular snapshot ZIP member")
+    name = info.orig_filename
+    data = archive.read(info)
+    refs.verify_file(data, name, entry)
+    dest = target / name
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(data)
+
+
 def extract_locked(snapshot, target, entries):
     names = set()
-    directories = {
+    allowed = entries.keys() | {
         str(parent) + "/"
         for name in entries
         for parent in PurePosixPath(name).parents
@@ -50,18 +62,11 @@ def extract_locked(snapshot, target, entries):
     with ZipFile(snapshot) as archive:
         for info in archive.infolist():
             name = info.orig_filename
-            mode = stat.S_IFMT(info.external_attr >> 16)
-            if name in names or name not in entries and name not in directories:
+            if name in names or name not in allowed:
                 raise ValueError("unexpected snapshot ZIP member")
             names.add(name)
             if name in entries:
-                if mode not in (0, stat.S_IFREG) or info.external_attr & 0x10:
-                    raise ValueError("non-regular snapshot ZIP member")
-                data = archive.read(info)
-                refs.verify_file(data, name, entries[name])
-                dest = target / name
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(data)
+                write_locked_member(archive, info, target, entries[name])
     refs.verify_snapshot(target, entries)
 
 

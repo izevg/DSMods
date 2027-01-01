@@ -2,6 +2,7 @@ import argparse
 import hashlib
 import hmac
 import json
+import logging
 import os
 import platform
 import signal
@@ -54,8 +55,11 @@ def terminate(process, grace):
     stop_group(process.pid, signal.SIGTERM)
     try:
         process.wait(grace)
-    except subprocess.TimeoutExpired:
-        pass
+    except subprocess.TimeoutExpired as error:
+        logging.getLogger(__name__).debug(
+            "Process group %d exceeded its %s-second SIGTERM grace period",
+            process.pid, error.timeout,
+        )
     finally:
         stop_group(process.pid, signal.SIGKILL)
         process.wait()

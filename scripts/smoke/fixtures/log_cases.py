@@ -1,13 +1,18 @@
 from copy import deepcopy
+import io
 import json
+from pathlib import Path
+import subprocess
 
-from protocol.profiles import load_profile
-from protocol.records import SUITE
+from protocol.evidence import Evidence, validate
+from protocol.profiles import PROFILE_DIR, load_profile
 
+LOG_WRAPPER = Path(__file__).resolve().parents[3] / "scripts/validate-smoke-log.sh"
 RUN_ID = "synthetic-v2"
 INFO = "[Info   :  ModProbe] "
 TAGS = {"START": "[ModSmoke]", "COMPLETE": "[ModSmoke]",
         "RESULT": "[ModVerify]", "SUMMARY": "[ModVerify]"}
+CATALOG_FIELDS = ("modGuid", "moduleIds", "methodSignatures", "patchedMethods", "registrationSha256")
 
 
 def make_records(profile, digest):
@@ -20,7 +25,7 @@ def make_records(profile, digest):
                                        reasonCode="", detail="")) for check_id in suite["checkIds"])
         count = len(suite["checkIds"])
         records.append(("SUMMARY", dict(modGuid=guid, passed=count, failed=0, skipped=0, expected=count)))
-    catalogs = [{key: suite[key] for key in SUITE} for suite in profile["suites"]]
+    catalogs = [{key: suite[key] for key in CATALOG_FIELDS} for suite in profile["suites"]]
     complete = dict(context, status="OK", reasonCode="", detail="",
                     failedModules=0, exceptions=0, suites=catalogs)
     return [*records, ("COMPLETE", complete)]
@@ -30,6 +35,10 @@ def encode(records):
     return "".join(INFO + TAGS[kind] + " " + kind + " "
                    + json.dumps(dict(value, schema=2, runId=RUN_ID), separators=(",", ":")) + "\n"
                    for kind, value in records).encode()
+
+
+def valid_log(profile):
+    return encode(make_records(*load_profile(profile)))
 
 
 def changed(records, index, **values):
@@ -117,3 +126,55 @@ def release_cases():
     yield from catalog_cases(rows)
     yield from lifecycle_cases(rows)
     yield from binary_cases(encode(rows))
+
+
+def check_cli(root, profile, data, expected):
+    log = root / "evidence.log"
+    log.write_bytes(data)
+    result = subprocess.run([LOG_WRAPPER, "--profile", profile, "--run-id", RUN_ID, log],
+                            cwd=root, capture_output=True, check=False)
+    assert result.returncode == expected, result.stderr.decode()
+
+
+def two_suite_cases():
+    profile, digest = load_profile("zero-day-release")
+    other = deepcopy(profile["suites"][0])
+    other.update(modGuid="com.example.second", checkIds=["SecondModCheck"])
+    profile["suites"].append(other)
+    rows = make_records(profile, digest)
+    wrong_order = rows[:1] + rows[-3:-1] + rows[1:-3] + rows[-1:]
+    wrong_catalogs = deepcopy(rows)
+    wrong_catalogs[-1][1]["suites"].reverse()
+    for name, records, accept in (("two-suite-success", rows, True),
+                                  ("two-suite-wrong-rows", wrong_order, False),
+                                  ("two-suite-wrong-catalogs", wrong_catalogs, False)):
+        actual = validate(io.BytesIO(encode(records)), Evidence(profile, digest, RUN_ID))
+        assert (actual is None) == accept, (name, actual)
+        yield name
+
+
+def profile_cases(root):
+    for profile_id in ("modsbase-boot", "zero-day-release"):
+        valid = valid_log(profile_id)
+        check_cli(root, profile_id, valid, 0)
+        yield f"valid-{profile_id}"
+        check_cli(root, profile_id, valid.replace(b"\n", b"\r\n"), 0)
+        yield f"valid-crlf-{profile_id}"
+
+    profile = "modsbase-boot"
+    (root / f"{profile}.json").write_bytes((PROFILE_DIR / f"{profile}.json").read_bytes() + b"\n")
+    try:
+        load_profile(profile, root)
+    except ValueError as error:
+        assert str(error) == "profile digest mismatch"
+        yield "tampered-profile-file"
+    else:
+        raise AssertionError("tampered profile file passed")
+
+
+def log_cases(root):
+    yield from profile_cases(root)
+    yield from two_suite_cases()
+    for name, data in release_cases():
+        check_cli(root, "zero-day-release", data, 1)
+        yield name

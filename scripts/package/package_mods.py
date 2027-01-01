@@ -1,6 +1,7 @@
 """Build the locked shipping assemblies and stage standalone or bundle assets."""
 
 import argparse
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -26,6 +27,14 @@ BUILD_INPUTS = (
     "Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props",
     "NuGet.config", "global.json",
 )
+
+
+@dataclass(frozen=True, kw_only=True)
+class AssetStageContext:
+    mods: dict[str, dict]
+    release: dict
+    game: dict
+    dlls: dict[str, dict[str, bytes]]
 
 
 def run(root, *args):
@@ -133,12 +142,13 @@ def package_entries(mod, mods, release, game, dlls):
     return {**dlls, manifest_path(mod["id"]): sidecar}
 
 
-def stage_assets(stage, selection, mods, release, game, dlls, *, bundle=False):
+def stage_assets(stage, selection, context, *, bundle=False):
     all_entries = {}
     names = []
     for name in selection:
-        entries = package_entries(mods[name], mods, release, game, dlls[name])
-        archive, external = zip_name(name, mods[name]["version"]), sidecar_name(name)
+        mod = context.mods[name]
+        entries = package_entries(mod, context.mods, context.release, context.game, context.dlls[name])
+        archive, external = zip_name(name, mod["version"]), sidecar_name(name)
         write_zip(stage / archive, entries)
         (stage / external).write_bytes(entries[manifest_path(name)])
         names.extend((archive, external))
@@ -146,7 +156,7 @@ def stage_assets(stage, selection, mods, release, game, dlls, *, bundle=False):
             raise ValueError(f"bundle entry collision for {name}")
         all_entries.update(entries)
     if bundle:
-        name = zip_name("AllInOne", release["version"])
+        name = zip_name("AllInOne", context.release["version"])
         write_zip(stage / name, all_entries)
         (stage / "SHA256SUMS.txt").write_bytes(checksums(stage, [*names, name]))
 
@@ -157,7 +167,8 @@ def make_assets(source, refs, stage, mods, release, mod):
     build(source, closure, refs)
     dlls = {name: inspect_dlls(source, descriptor, mods) for name, descriptor in closure.items()}
     game = load_json(source / "build/shipping-refs.lock.json")
-    stage_assets(stage, selection, mods, release, game, dlls, bundle=not mod)
+    context = AssetStageContext(mods=mods, release=release, game=game, dlls=dlls)
+    stage_assets(stage, selection, context, bundle=not mod)
 
 
 def parse_args():
