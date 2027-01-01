@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "versionProperty": "BundleVersion",
+  "mods": ["ModsBase", "ZeroDay"],
+  "publisher": {
+    "dryRun": false,
+    "namespace": "izevg",
+    "repository": "izevg/DSMods",
+    "websiteUrl": "https://github.com/izevg/DSMods"
+  }
+}

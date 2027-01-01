@@ -1,0 +1,40 @@
+name: Prepare offline checks
+description: Install the pinned tools and seed the locked NuGet cache before verification.
+inputs:
+  solution:
+    description: Solution whose locked NuGet dependencies to seed.
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      with:
+        global-json-file: global.json
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: '3.12.3'
+    - name: Seed toolchain and NuGet cache
+      shell: bash
+      env:
+        SOLUTION: ${{ inputs.solution }}
+      run: |
+        tools_dir="$HOME/.dotnet/tools"
+        if [[ "$RUNNER_OS" == Windows ]]; then
+          python_dir="$(cygpath -u "$pythonLocation")"
+          if [[ ! -f "$python_dir/python3.exe" ]]; then
+            cp "$python_dir/python.exe" "$python_dir/python3.exe"
+          fi
+          tools_dir="$(cygpath -w "$tools_dir")"
+        else
+          python3 -m pip install pyscn==1.35.0
+        fi
+        npm install --global @ast-grep/cli@0.51.4
+        dotnet tool install --global csharpier --version 1.1.2 --add-source https://api.nuget.org/v3/index.json
+        dotnet restore "$SOLUTION" --locked-mode --configfile NuGet.config --source https://api.nuget.org/v3/index.json
+        echo "$tools_dir" >> "$GITHUB_PATH"
+    - name: Install ShippingMono host
+      if: runner.os == 'Linux' && inputs.solution == 'DojinshiShopMods.sln'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y mono-devel

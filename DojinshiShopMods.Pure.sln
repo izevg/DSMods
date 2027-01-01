@@ -1,0 +1,59 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{63C04655-0F72-4E22-9F91-F29CD95A2490}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "ModsBase", "ModsBase", "{202CA399-9F19-4133-AF04-3730A1EDEBF1}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DojinshiShop.ModsBase.Domain", "src\ModsBase\Domain\DojinshiShop.ModsBase.Domain.csproj", "{F4C21E4C-EB36-477C-98AB-F413CB8F97E7}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Mods", "Mods", "{041C6889-AA5F-4BE4-AFCA-232C9A18935A}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "ZeroDay", "ZeroDay", "{B543CBF9-AFB0-4805-94B5-0B9FAB15A332}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DojinshiShop.ZeroDay.Domain", "src\Mods\ZeroDay\Domain\DojinshiShop.ZeroDay.Domain.csproj", "{E4851B14-C2CB-4B92-8775-43F9DE63F497}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{E09A0487-E945-4A9A-9277-62C881CBB736}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DojinshiShop.ModsBase.Domain.Tests", "tests\ModsBase.Domain.Tests\DojinshiShop.ModsBase.Domain.Tests.csproj", "{3056ECCC-EBAA-4F7E-B2CC-EE2C0CBC25B4}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DojinshiShop.ZeroDay.Tests", "tests\ZeroDay.Tests\DojinshiShop.ZeroDay.Tests.csproj", "{FE2AEA3D-C090-4AB8-8FB5-1DF5B359D209}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{F4C21E4C-EB36-477C-98AB-F413CB8F97E7}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{F4C21E4C-EB36-477C-98AB-F413CB8F97E7}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{F4C21E4C-EB36-477C-98AB-F413CB8F97E7}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{F4C21E4C-EB36-477C-98AB-F413CB8F97E7}.Release|Any CPU.Build.0 = Release|Any CPU
+		{E4851B14-C2CB-4B92-8775-43F9DE63F497}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{E4851B14-C2CB-4B92-8775-43F9DE63F497}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{E4851B14-C2CB-4B92-8775-43F9DE63F497}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{E4851B14-C2CB-4B92-8775-43F9DE63F497}.Release|Any CPU.Build.0 = Release|Any CPU
+		{3056ECCC-EBAA-4F7E-B2CC-EE2C0CBC25B4}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{3056ECCC-EBAA-4F7E-B2CC-EE2C0CBC25B4}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{3056ECCC-EBAA-4F7E-B2CC-EE2C0CBC25B4}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{3056ECCC-EBAA-4F7E-B2CC-EE2C0CBC25B4}.Release|Any CPU.Build.0 = Release|Any CPU
+		{FE2AEA3D-C090-4AB8-8FB5-1DF5B359D209}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{FE2AEA3D-C090-4AB8-8FB5-1DF5B359D209}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{FE2AEA3D-C090-4AB8-8FB5-1DF5B359D209}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{FE2AEA3D-C090-4AB8-8FB5-1DF5B359D209}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{202CA399-9F19-4133-AF04-3730A1EDEBF1} = {63C04655-0F72-4E22-9F91-F29CD95A2490}
+		{F4C21E4C-EB36-477C-98AB-F413CB8F97E7} = {202CA399-9F19-4133-AF04-3730A1EDEBF1}
+		{041C6889-AA5F-4BE4-AFCA-232C9A18935A} = {63C04655-0F72-4E22-9F91-F29CD95A2490}
+		{B543CBF9-AFB0-4805-94B5-0B9FAB15A332} = {041C6889-AA5F-4BE4-AFCA-232C9A18935A}
+		{E4851B14-C2CB-4B92-8775-43F9DE63F497} = {B543CBF9-AFB0-4805-94B5-0B9FAB15A332}
+		{3056ECCC-EBAA-4F7E-B2CC-EE2C0CBC25B4} = {E09A0487-E945-4A9A-9277-62C881CBB736}
+		{FE2AEA3D-C090-4AB8-8FB5-1DF5B359D209} = {E09A0487-E945-4A9A-9277-62C881CBB736}
+	EndGlobalSection
+EndGlobal

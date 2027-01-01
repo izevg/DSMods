@@ -1,0 +1,8 @@
+<Project>
+  <PropertyGroup>
+    <ModsBaseVersion>0.1.0</ModsBaseVersion>
+    <ZeroDayVersion>0.1.0</ZeroDayVersion>
+    <ZeroDayMinModsBaseVersion>0.1.0</ZeroDayMinModsBaseVersion>
+    <BundleVersion>0.1.0</BundleVersion>
+  </PropertyGroup>
+</Project>

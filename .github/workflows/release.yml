@@ -1,0 +1,78 @@
+name: Stage draft release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: ${{ !github.event.repository.fork }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    environment: shipping-refs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate the protected tag and publisher
+        run: |
+          test "$GITHUB_REF_TYPE" = tag
+          test "$GITHUB_REF_PROTECTED" = true
+          test "$(git rev-parse "$GITHUB_REF^{commit}")" = "$(git rev-parse HEAD)"
+          python3 -B scripts/quality/check-public-docs.py --root . --public-release \
+            --repository "$GITHUB_REPOSITORY" --tag "$GITHUB_REF_NAME"
+      - uses: ./.github/actions/offline-tools
+        with:
+          solution: DojinshiShopMods.sln
+      - id: refs
+        uses: ./.github/actions/shipping-refs
+        with:
+          url: ${{ secrets.SHIPPING_REFS_URL }}
+          token: ${{ secrets.SHIPPING_REFS_TOKEN }}
+      - name: Verify and stage the release set
+        env:
+          SNAPSHOT: ${{ steps.refs.outputs.snapshot }}
+        run: |
+          test -n "$SNAPSHOT"
+          pyscn check --select complexity --max-complexity 8 scripts/quality scripts/smoke scripts/package
+          ./scripts/check-all.sh --shipping-refs "$SNAPSHOT"
+          ./scripts/package-mods.sh --release-set --public-release --tag "$GITHUB_REF_NAME" \
+            --shipping-refs "$SNAPSHOT" --out-dir "$RUNNER_TEMP/release"
+          cd "$RUNNER_TEMP/release"
+          sha256sum --check --strict SHA256SUMS.txt
+      - name: Upload staged release assets
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+          retention-days: 3
+  publish:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-assets
+          path: release
+      - name: Verify assets and create a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: release
+        run: |
+          export LC_ALL=C
+          sha256sum --check --strict SHA256SUMS.txt
+          diff -u <(cut -c 67- SHA256SUMS.txt) <(find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -printf '%f\n' | sort)
+          test "$(wc -l < SHA256SUMS.txt)" -eq 5
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+            --title "$GITHUB_REF_NAME" \
+            --notes "Offline verification passed. Keep this release in draft until the required live lab sign-off for the exact commit, profile and package hashes." \
+            ./*

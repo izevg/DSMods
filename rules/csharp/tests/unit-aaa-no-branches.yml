@@ -1,0 +1,29 @@
+id: unit-aaa-no-branches
+language: csharp
+severity: error
+message: "Move fixture setup, repeated exercise or aggregate checks into a named helper."
+files:
+  - "tests/ModsBase.Domain.Tests/**/*.cs"
+  - "tests/ZeroDay.Tests/**/*.cs"
+rule:
+  any:
+    - kind: if_statement
+    - kind: switch_statement
+    - kind: switch_expression
+    - kind: conditional_expression
+    - kind: for_statement
+    - kind: foreach_statement
+    - kind: while_statement
+    - kind: do_statement
+  inside:
+    all:
+      - kind: method_declaration
+      - has:
+          kind: attribute_list
+          has:
+            kind: attribute
+            regex: '^(?:(?:global::)?Xunit\.)?(?:Fact|Theory)(?:Attribute)?\b'
+    stopBy:
+      any:
+        - kind: method_declaration
+        - kind: local_function_statement

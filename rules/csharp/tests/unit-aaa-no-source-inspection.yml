@@ -1,0 +1,26 @@
+id: unit-aaa-no-source-inspection
+language: csharp
+severity: error
+message: "Exercise domain behavior without reading repository source or project files."
+files:
+  - "tests/ModsBase.Domain.Tests/**/*.cs"
+  - "tests/ZeroDay.Tests/**/*.cs"
+rule:
+  any:
+    - kind: invocation_expression
+      regex: '^(?:(?:global::)?System\.IO\.)?File\.(?:ReadAll(?:Text|Lines|Bytes)(?:Async)?|ReadLines(?:Async)?|Open(?:Read|Text)?)\s*\('
+    - pattern: new StreamReader($$$ARGS)
+    - pattern: new System.IO.StreamReader($$$ARGS)
+    - pattern: new global::System.IO.StreamReader($$$ARGS)
+  inside:
+    all:
+      - kind: method_declaration
+      - has:
+          kind: attribute_list
+          has:
+            kind: attribute
+            regex: '^(?:(?:global::)?Xunit\.)?(?:Fact|Theory)(?:Attribute)?\b'
+    stopBy:
+      any:
+        - kind: method_declaration
+        - kind: local_function_statement
