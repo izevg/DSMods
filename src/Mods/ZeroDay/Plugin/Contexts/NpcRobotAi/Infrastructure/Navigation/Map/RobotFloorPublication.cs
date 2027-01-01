@@ -15,20 +15,29 @@ namespace DojinshiShop.ZeroDay.Contexts.NpcRobotAi;
 internal static partial class RobotFloorMap
 {
     private static void RefreshDynamicOverlayIfNeeded(
+        OwnerCache owner,
         LevelCache cache,
         DepthGame depth,
         string level,
         int frame,
-        bool forceRebuild
+        bool forceRebuild,
+        bool refreshDynamic
     )
     {
-        cache.LastCheckedFrame = frame;
-        cache.OverlayRevision = RobotFloorOverlay.Refresh(
-            cache.Grid,
-            depth,
-            level,
-            forceRebuild ? null : cache.OverlayRevision
-        );
+        if (!NpcRobotAiModule.IndexedObstacleOverlay)
+        {
+            cache.Overlay.RefreshReference(
+                cache.Grid,
+                depth,
+                level,
+                frame,
+                forceRebuild || refreshDynamic
+            );
+            return;
+        }
+
+        owner.Obstacles.Verify(depth, frame, force: forceRebuild || refreshDynamic);
+        cache.Overlay.Refresh(owner.Obstacles, cache.Grid, level, forceRebuild);
     }
 
     private static void PublishIncrementalBuild(
@@ -36,8 +45,7 @@ internal static partial class RobotFloorMap
         RobotFloorStaticBuilder.PendingStaticBuild completed,
         ShopGame shop,
         DepthGame depth,
-        int stage,
-        int frame
+        int stage
     )
     {
         cache.Grid = completed.StagingGrid;
@@ -45,8 +53,7 @@ internal static partial class RobotFloorMap
         cache.ShopRef = new WeakReference<ShopGame>(shop);
         cache.DepthRef = new WeakReference<DepthGame>(depth);
         cache.Stage = stage;
-        cache.OverlayRevision = completed.FinalOverlayRevision;
-        cache.LastCheckedFrame = frame;
+        cache.Overlay = completed.Overlay;
     }
 
     private static void PublishStaticBuild(
@@ -62,8 +69,7 @@ internal static partial class RobotFloorMap
         cache.ShopRef = new WeakReference<ShopGame>(shop);
         cache.DepthRef = new WeakReference<DepthGame>(depth);
         cache.Stage = stage;
-        cache.OverlayRevision = null;
-        cache.LastCheckedFrame = -1;
+        cache.Overlay = new RobotObstacleIndex.Publication();
     }
 
     private static bool HasStaticCacheChanged(

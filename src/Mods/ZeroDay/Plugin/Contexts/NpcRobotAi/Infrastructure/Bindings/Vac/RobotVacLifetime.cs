@@ -55,29 +55,50 @@ internal static class RobotVacLifetime
             return;
         }
 
-        state.DeferredPickJustOccurredInTick = false;
+        state.DeferredPickJustOccurred = false;
         if (state.Collider != null && !state.Collider.isTrigger)
         {
             state.Collider.isTrigger = true;
         }
 
+        ResumeNavigation(__instance, state);
+    }
+
+    private static void ResumeNavigation(RobotVac robot, RobotRuntime state)
+    {
         if (state.DeferringForFloorBuild)
         {
-            if (
-                RobotFloorMap.StepPendingBuild(__instance)
-                && !RobotFloorMap.IsFloorBuildPending(__instance)
-            )
+            if (RobotFloorMap.StepPendingBuild(robot) && !RobotFloorMap.IsFloorBuildPending(robot))
             {
                 state.DeferringForFloorBuild = false;
-                HandleCompletedFloorBuild(__instance, state);
+                HandleCompletedFloorBuild(robot, state);
             }
 
             return;
         }
 
-        if (__instance.mode == RobotVac.Mode.Returning && __instance.dock != null)
+        if (state.DeferringForDirtRoute)
         {
-            RobotReturn.TryRetry(__instance, state);
+            HandleCompletedFloorBuild(robot, state);
+            return;
+        }
+
+        if (state.DetourPending && robot.mode == RobotVac.Mode.Cleaning && !robot.Scripted)
+        {
+            Vector3 position = RobotWorld.Current.GetPosition(robot);
+            RobotFloorMap.TryRerouteCleaningDetour(
+                robot,
+                state,
+                position,
+                position,
+                allowTransientMark: false
+            );
+            return;
+        }
+
+        if (robot.mode == RobotVac.Mode.Returning && robot.dock != null)
+        {
+            RobotReturn.TryRetry(robot, state);
         }
     }
 
@@ -90,7 +111,7 @@ internal static class RobotVacLifetime
 
         if (RobotVacState.TryGetState(__instance, out RobotRuntime state))
         {
-            state.DeferredPickJustOccurredInTick = false;
+            state.DeferredPickJustOccurred = false;
         }
     }
 
@@ -132,31 +153,61 @@ internal static class RobotVacLifetime
         if (RobotVacState.TryGetState(__instance, out RobotRuntime state))
         {
             state.ManualStartQueuedThisToggle = false;
+            state.DeferredPickJustOccurred = false;
         }
     }
 
     private static void HandleCompletedFloorBuild(RobotVac robot, RobotRuntime state)
     {
-        if (robot.mode == RobotVac.Mode.Docked && state.ManualStartPending)
+        if (robot.mode == RobotVac.Mode.Docked)
         {
-            state.ManualStartPending = false;
-            if (
+            bool canStart =
                 RobotWorld.Current.IsDockActive(robot)
+                && (
+                    state.ManualStartPending
+                    || (
+                        state.DeferringForDirtRoute
+                        && robot.charge >= 20f
+                        && (robot.sys?.Grid(robot.Level)?.MaxBlock ?? 0f) >= 0.18f
+                    )
+                );
+            if (
+                canStart
                 && RobotFloorMap.TryPickNearestDirt(robot, state, state.DeferredPickMinDirt)
             )
             {
+                state.ManualStartPending = false;
                 StartLeavingFromDock(robot);
+            }
+            else if (!canStart || (!state.DeferringForFloorBuild && !state.DeferringForDirtRoute))
+            {
+                state.ManualStartPending = false;
+                state.CancelRoute();
             }
 
             return;
         }
 
         if (
-            robot.mode == RobotVac.Mode.Cleaning
-            && !RobotFloorMap.TryPickNearestDirt(robot, state, state.DeferredPickMinDirt)
-            && !state.DeferringForFloorBuild
+            robot.mode != RobotVac.Mode.Cleaning
+            || robot.Scripted
+            || robot.runTime > RobotVac.MaxRun
         )
         {
+            state.CancelRoute();
+            return;
+        }
+
+        if (
+            !RobotWorld.Current.IsDockActive(robot)
+            || (
+                !RobotFloorMap.TryPickNearestDirt(robot, state, state.DeferredPickMinDirt)
+                && !state.DeferringForFloorBuild
+                && !state.DeferringForDirtRoute
+            )
+        )
+        {
+            state.CancelRoute();
             state.Progress.ResetReturnEpisode();
             RobotReturn.Repath(robot, state);
         }

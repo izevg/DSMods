@@ -100,6 +100,8 @@ public sealed class RobotRouteSearchBuffer
 
     internal List<Vector2> RawPath { get; } = new(256);
 
+    public int Capacity => _dist.Length;
+
     internal void EnsureCapacity(int cellCount)
     {
         if (_dist.Length >= cellCount)

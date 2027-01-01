@@ -13,10 +13,16 @@ internal static class RobotReturn
 
     internal static void Repath(RobotVac robot, RobotRuntime state)
     {
+        if (state.RouteKind != RobotRouteKind.Returning || !state.HasPendingRoute)
+        {
+            state.CancelRoute();
+        }
+
         ResetRoute(robot, state);
         if (TryRouteHome(robot, state, out bool buildPending))
         {
             state.ReturnPath.Clear();
+            state.ReturnUsingAlternate = false;
             return;
         }
 
@@ -27,6 +33,7 @@ internal static class RobotReturn
             return;
         }
 
+        state.ReturnUsingAlternate = false;
         Vector3 pos = RobotWorld.Current.GetPosition(robot);
         state.Progress.RecordFailedReturnReplan(new Planar(pos.x, pos.z));
         ScheduleRetry(robot, state);
@@ -94,6 +101,8 @@ internal static class RobotReturn
             )
         )
         {
+            state.CancelRoute();
+            state.ReturnUsingAlternate = false;
             ResetRoute(robot, state);
             robot.corners.Add(retreatPos);
             state.JoiningFloorGrid = true;
@@ -106,6 +115,8 @@ internal static class RobotReturn
 
     internal static void PauseForRepath(RobotVac robot, RobotRuntime state)
     {
+        state.CancelRoute();
+        state.ReturnUsingAlternate = false;
         ResetRoute(robot, state);
         ScheduleRetry(robot, state);
     }
@@ -159,27 +170,37 @@ internal static class RobotReturn
             return TryDock(robot, state, from, park);
         }
 
+        if (!state.ReturnUsingAlternate)
+        {
+            if (TryPlanFloorRouteToExit(robot, state, from, exit, park, out buildPending))
+            {
+                return true;
+            }
+
+            if (buildPending)
+            {
+                return false;
+            }
+
+            state.ReturnUsingAlternate = true;
+        }
+
         if (
-            TryPlanFloorRouteToExit(robot, state, from, exit, park, out bool pendingPrimary)
-            || (
-                !pendingPrimary
-                && TryPlanFloorRouteToExit(
-                    robot,
-                    state,
-                    from,
-                    exit + forward * 0.10f,
-                    park,
-                    out pendingPrimary
-                )
+            TryPlanFloorRouteToExit(
+                robot,
+                state,
+                from,
+                exit + forward * 0.10f,
+                park,
+                out buildPending
             )
         )
         {
             return true;
         }
 
-        if (pendingPrimary)
+        if (buildPending)
         {
-            buildPending = true;
             return false;
         }
 

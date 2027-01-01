@@ -78,7 +78,7 @@ internal static class RobotFloorOverlay
         return revision;
     }
 
-    private static void Stamp(RobotFloorGrid grid, List<Obstacle> obstacles)
+    internal static void Stamp(RobotFloorGrid grid, List<Obstacle> obstacles)
     {
         grid.BeginDynamicOverlay();
         foreach (Obstacle obstacle in obstacles)
@@ -113,15 +113,7 @@ internal static class RobotFloorOverlay
             }
 
             FurnitureDef? def = fixture.def;
-            if (
-                def is not null
-                && (
-                    def.OnCeiling
-                    || def.IsDecor
-                    || def.Flat
-                    || (def.OnWall && PlacementRules.Heights(def, level).bottom > 0.22f)
-                )
-            )
+            if (ExcludedFixture(def, level))
             {
                 continue;
             }
@@ -130,6 +122,15 @@ internal static class RobotFloorOverlay
             CollectSolidChildren(snapshot, fixture, floorY, revision);
         }
     }
+
+    internal static bool ExcludedFixture(FurnitureDef? def, string level) =>
+        def is not null
+        && (
+            def.OnCeiling
+            || def.IsDecor
+            || def.Flat
+            || (def.OnWall && PlacementRules.Heights(def, level).bottom > 0.22f)
+        );
 
     private static void CollectDoors(Snapshot snapshot, string level, float floorY)
     {
@@ -178,9 +179,12 @@ internal static class RobotFloorOverlay
         }
     }
 
-    private static bool IsStored(StockBox box)
+    private static bool IsStored(StockBox box) =>
+        IsStored(box, box.GetComponentInParent<StorageRack>() != null);
+
+    internal static bool IsStored(StockBox box, bool hasRackParent)
     {
-        if (box.GetComponentInParent<StorageRack>() != null)
+        if (hasRackParent)
         {
             return true;
         }
@@ -252,7 +256,7 @@ internal static class RobotFloorOverlay
         );
     }
 
-    private static bool Valid(Bounds bounds, float floorY) =>
+    internal static bool Valid(Bounds bounds, float floorY) =>
         float.IsFinite(bounds.min.x)
         && float.IsFinite(bounds.max.x)
         && float.IsFinite(bounds.min.z)
@@ -263,6 +267,6 @@ internal static class RobotFloorOverlay
         && bounds.min.y <= floorY + 0.22f
         && bounds.max.y >= floorY + 0.02f;
 
-    private static bool ExcludedLayer(int layer) =>
+    internal static bool ExcludedLayer(int layer) =>
         layer is HsLayers.Held or HsLayers.Player or HsLayers.Inspect;
 }

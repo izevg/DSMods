@@ -64,7 +64,8 @@ internal static partial class RobotFloorMap
             sliceStartTicks,
             budgetMs,
             didSetupWork,
-            frame
+            frame,
+            NpcRobotAiModule.IndexedObstacleOverlay ? owner.Obstacles : null
         );
         double elapsedMs =
             (RobotWorld.Current.GetTimestamp() - sliceStartTicks) * 1000.0 / Stopwatch.Frequency;
@@ -77,108 +78,7 @@ internal static partial class RobotFloorMap
         RobotFloorStaticBuilder.PendingStaticBuild completedBuild = cache.PendingBuild!;
         cache.PendingBuild = null;
         owner.Budget.ClearLevel(level);
-        PublishIncrementalBuild(cache, completedBuild, shop, depth, stage, frame);
+        PublishIncrementalBuild(cache, completedBuild, shop, depth, stage);
         return true;
-    }
-
-    internal sealed class FrameBuildBudget(
-        double frameBudgetMs = RobotFloorStaticBuilder.DefaultFrameBudgetMs
-    )
-    {
-        private readonly List<string> _deferredLevels = new(4);
-        private int _frame = -1;
-        private double _remainingMs;
-        private string? _preferredLevel;
-        private bool _preferredServedThisFrame;
-
-        internal bool TryAcquire(
-            int frame,
-            string level,
-            double minRequiredMs,
-            out double grantedBudgetMs
-        )
-        {
-            BeginFrameIfNeeded(frame);
-            if (ShouldYieldToPreferred(level) || _remainingMs < minRequiredMs)
-            {
-                EnqueueDeferred(level);
-                grantedBudgetMs = 0.0;
-                return false;
-            }
-
-            if (string.Equals(_preferredLevel, level, StringComparison.Ordinal))
-            {
-                _preferredServedThisFrame = true;
-            }
-
-            grantedBudgetMs = _remainingMs;
-            return true;
-        }
-
-        internal void RecordElapsed(double elapsedMs)
-        {
-            if (elapsedMs <= 0.0)
-            {
-                return;
-            }
-
-            _remainingMs = Math.Max(0.0, _remainingMs - elapsedMs);
-        }
-
-        internal void ClearLevel(string level)
-        {
-            if (string.Equals(_preferredLevel, level, StringComparison.Ordinal))
-            {
-                _preferredLevel = null;
-                _preferredServedThisFrame = false;
-            }
-
-            for (int i = _deferredLevels.Count - 1; i >= 0; i--)
-            {
-                if (string.Equals(_deferredLevels[i], level, StringComparison.Ordinal))
-                {
-                    _deferredLevels.RemoveAt(i);
-                }
-            }
-        }
-
-        private void BeginFrameIfNeeded(int frame)
-        {
-            if (_frame == frame)
-            {
-                return;
-            }
-
-            _frame = frame;
-            _remainingMs = frameBudgetMs;
-            _preferredServedThisFrame = false;
-            if (_deferredLevels.Count > 0)
-            {
-                _preferredLevel = _deferredLevels[0];
-                _deferredLevels.RemoveAt(0);
-            }
-            else
-            {
-                _preferredLevel = null;
-            }
-        }
-
-        private bool ShouldYieldToPreferred(string level) =>
-            _preferredLevel != null
-            && !_preferredServedThisFrame
-            && !string.Equals(_preferredLevel, level, StringComparison.Ordinal);
-
-        private void EnqueueDeferred(string level)
-        {
-            for (int i = 0; i < _deferredLevels.Count; i++)
-            {
-                if (string.Equals(_deferredLevels[i], level, StringComparison.Ordinal))
-                {
-                    return;
-                }
-            }
-
-            _deferredLevels.Add(level);
-        }
     }
 }

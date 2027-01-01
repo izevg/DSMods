@@ -8,6 +8,7 @@ using Hshop.Game;
 using Hshop.Game.Depth;
 using UnityEngine;
 using Xunit;
+using static DojinshiShop.ZeroDay.IntegrationTests.ObstacleOverlayReplayTests;
 using Planar = System.Numerics.Vector2;
 
 namespace DojinshiShop.ZeroDay.IntegrationTests;
@@ -57,6 +58,42 @@ public sealed class ObstacleRevisionTests
     }
 
     [Fact]
+    public void IndexedBoxMoveWithoutProviderRevisionMatchesFullScanAndReusesCollection()
+    {
+        using var bindings = new IndexedOverlayBindings();
+        using var journey = new StockObstacle();
+        RobotFloorGrid grid = SupportedGrid();
+        var index = new RobotObstacleIndex();
+        var publication = new RobotObstacleIndex.Publication();
+        journey.VerifyIndexed(index, publication, grid, 0);
+        Assert.False(grid.IsPointWalkable(new Planar(0.8f, 0.8f)));
+
+        journey.MoveBox(2f, 2f);
+        journey.VerifyIndexed(index, publication, grid, 1);
+
+        Assert.True(grid.IsPointWalkable(new Planar(0.8f, 0.8f)));
+        Assert.False(grid.IsPointWalkable(new Planar(2f, 2f)));
+        Assert.Equal(1, index.CollectionCount);
+    }
+
+    [Fact]
+    public void IndexedExternalRackSpotRemovalMatchesFullScan()
+    {
+        using var bindings = new IndexedOverlayBindings();
+        using var journey = new StockObstacle();
+        RobotFloorGrid grid = SupportedGrid();
+        var index = new RobotObstacleIndex();
+        var publication = new RobotObstacleIndex.Publication();
+        journey.VerifyIndexed(index, publication, grid, 0);
+
+        journey.AddExternalRack();
+        journey.VerifyIndexed(index, publication, grid, 1);
+
+        Assert.True(grid.IsPointWalkable(new Planar(0.8f, 0.8f)));
+        Assert.Equal(1, index.CollectionCount);
+    }
+
+    [Fact]
     public void StockBoxWithoutCarryableIsIneligibleForPermanentWallCells()
     {
         using var journey = new StockObstacle();
@@ -67,22 +104,6 @@ public sealed class ObstacleRevisionTests
         );
 
         Assert.False(admits(journey.Solid));
-    }
-
-    private static RobotFloorGrid SupportedGrid()
-    {
-        var grid = new RobotFloorGrid(originX: 0, originY: 0, width: 32, height: 32);
-        grid.BeginStaticBuild();
-        for (int x = 0; x < grid.Width; x++)
-        {
-            for (int y = 0; y < grid.Height; y++)
-            {
-                grid.SetFloorSupport(x, y, supported: true);
-            }
-        }
-
-        grid.FinalizeStaticErosion();
-        return grid;
     }
 
     private sealed class StockObstacle : IDisposable
@@ -112,6 +133,30 @@ public sealed class ObstacleRevisionTests
             _scene.AddBox(_object, new Bounds(Vector3.zero, new Vector3(0.4f, 0.2f, 0.4f)));
             Solid = _scene.GetComponent<BoxCollider>(_object)!;
             StockBox.Live.Add(_box);
+        }
+
+        internal void MoveBox(float x, float z) =>
+            _scene.SetPose(_object, PlanSpace.ToUnity(x, z, 0.1f), Quaternion.identity);
+
+        internal void VerifyIndexed(
+            RobotObstacleIndex index,
+            RobotObstacleIndex.Publication publication,
+            RobotFloorGrid grid,
+            int frame
+        ) => VerifyAgainstFullScan(_depth, grid, index, publication, frame);
+
+        internal Transform AddExternalRack()
+        {
+            (GameObject rack, _) = _scene.CreateGameObject();
+            (_, Transform spot) = _scene.CreateGameObject(Position);
+            _rack = _scene.AddComponent<StorageRack>(rack);
+            FakeUnityObject.SetField(
+                _rack,
+                nameof(StorageRack.spots),
+                new List<Transform> { spot }
+            );
+            StorageRack.All.Add(_rack);
+            return spot;
         }
 
         internal (bool Loose, bool Racked, bool Held, bool Released, bool Removed) FollowBox()
