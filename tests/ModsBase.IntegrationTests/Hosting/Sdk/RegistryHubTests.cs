@@ -1,9 +1,12 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Threading.Tasks;
 using DojinshiShop.ModsBase.Domain.Sdk;
+using DojinshiShop.ModsBase.Domain.Sdk.Content;
 using DojinshiShop.ModsBase.Domain.Sdk.Registries;
+using DojinshiShop.ModsBase.Domain.Sdk.Shop;
 using DojinshiShop.ModsBase.Runtime.Hosting.Sdk.Registries;
 using DojinshiShop.ModsBase.Runtime.Resources.Scopes;
 using Xunit;
@@ -400,8 +403,11 @@ public sealed class RegistryHubTests
         var ccSetKey = new RegistryKey<HashSet<string>>(
             new NamespacedId("org.example.mod", "cc-set")
         );
-        var sharedKey = new RegistryKey<SortedDictionary<string, object>>(
-            new NamespacedId("org.example.mod", "shared-graph")
+        var directFirstKey = new RegistryKey<SortedDictionary<string, object>>(
+            new NamespacedId("org.example.mod", "shared-direct-first")
+        );
+        var mutableFirstKey = new RegistryKey<SortedDictionary<string, object>>(
+            new NamespacedId("org.example.mod", "shared-mutable-first")
         );
 
         var ccDict = new Dictionary<string, int>(StringComparer.CurrentCultureIgnoreCase)
@@ -409,18 +415,26 @@ public sealed class RegistryHubTests
             ["Hello"] = 7,
         };
         var ccSet = new HashSet<string>(StringComparer.CurrentCulture) { "Exact" };
-        var sharedItems = new List<int> { 3, 8 };
-        var sharedGraph = new SortedDictionary<string, object>(StringComparer.Ordinal)
+        var sharedDirectFirst = new List<int> { 3, 8 };
+        var directFirstGraph = new SortedDictionary<string, object>(StringComparer.Ordinal)
         {
-            ["all"] = sharedItems,
-            ["selected"] = new SharedListCatalog(sharedItems),
+            ["a_all"] = sharedDirectFirst,
+            ["z_selected"] = new SharedListCatalog(sharedDirectFirst),
+        };
+        var sharedMutableFirst = new List<int> { 3, 8 };
+        var mutableFirstGraph = new SortedDictionary<string, object>(StringComparer.Ordinal)
+        {
+            ["a_selected"] = new SharedListCatalog(sharedMutableFirst),
+            ["z_all"] = sharedMutableFirst,
         };
 
         Assert.Equal(PortStatus.Ready, tx.Define(ccDictKey).Register(id, ccDict));
         Assert.Equal(PortStatus.Ready, tx.Define(ccSetKey).Register(id, ccSet));
-        Assert.Equal(PortStatus.Ready, tx.Define(sharedKey).Register(id, sharedGraph));
+        Assert.Equal(PortStatus.Ready, tx.Define(directFirstKey).Register(id, directFirstGraph));
+        Assert.Equal(PortStatus.Ready, tx.Define(mutableFirstKey).Register(id, mutableFirstGraph));
 
-        sharedItems.Add(99);
+        sharedDirectFirst.Add(99);
+        sharedMutableFirst.Add(99);
         tx.Publish();
 
         Assert.True(tx.Read(ccDictKey).TryGet(id, out Dictionary<string, int> readCcDict));
@@ -430,13 +444,518 @@ public sealed class RegistryHubTests
         Assert.True(tx.Read(ccSetKey).TryGet(id, out HashSet<string> readCcSet));
         Assert.Contains("Exact", readCcSet);
 
-        Assert.True(tx.Read(sharedKey).TryGet(id, out SortedDictionary<string, object> readGraph));
-        Assert.Equal([3, 8], Assert.IsAssignableFrom<IReadOnlyList<int>>(readGraph["all"]));
-        SharedListCatalog readCatalog = Assert.IsType<SharedListCatalog>(readGraph["selected"]);
+        VerifySharedListGraph(tx.Read(directFirstKey), id, "a_all", "z_selected");
+        VerifySharedListGraph(tx.Read(mutableFirstKey), id, "z_all", "a_selected");
+    }
+
+    private static void VerifySharedListGraph(
+        IRegistry<NamespacedId, SortedDictionary<string, object>> registry,
+        NamespacedId id,
+        string directKey,
+        string catalogKey
+    )
+    {
+        Assert.True(registry.TryGet(id, out SortedDictionary<string, object> readGraph));
+        IReadOnlyList<int> directView = Assert.IsAssignableFrom<IReadOnlyList<int>>(
+            readGraph[directKey]
+        );
+        SharedListCatalog readCatalog = Assert.IsType<SharedListCatalog>(readGraph[catalogKey]);
+
+        Assert.NotSame(readCatalog.Selected, directView);
+        Assert.False(directView is List<int>);
+        Assert.False(directView is IList<int> typedList && !typedList.IsReadOnly);
+        Assert.False(directView is IList rawList && !rawList.IsReadOnly);
+        Assert.Equal(2, directView.Count);
+        Assert.Equal([3, 8], directView);
         Assert.Equal([3, 8], readCatalog.Selected);
+
         readCatalog.Selected.Add(77);
 
-        Assert.True(tx.Read(sharedKey).TryGet(id, out SortedDictionary<string, object> readGraph2));
-        Assert.Equal([3, 8], Assert.IsType<SharedListCatalog>(readGraph2["selected"]).Selected);
+        Assert.Equal(2, directView.Count);
+        Assert.Equal([3, 8], directView);
+        Assert.Equal([3, 8], Assert.IsAssignableFrom<IReadOnlyList<int>>(readGraph[directKey]));
+
+        Assert.True(registry.TryGet(id, out SortedDictionary<string, object> readGraph2));
+        Assert.Equal([3, 8], Assert.IsAssignableFrom<IReadOnlyList<int>>(readGraph2[directKey]));
+        Assert.Equal([3, 8], Assert.IsType<SharedListCatalog>(readGraph2[catalogKey]).Selected);
+    }
+
+    [Fact]
+    public void FrozenViewsExposeIndependentSyncRootAcrossTwoReaders()
+    {
+        var hub = new RegistryHub();
+        using var scope = new TeardownScope();
+        var publisher = hub.CreateTransaction("org.pub", scope, static () => true);
+        var entryId = new NamespacedId("org.pub", "entry");
+
+        var roListKey = new RegistryKey<IReadOnlyList<int>>(new NamespacedId("org.pub", "ro-list"));
+        var roArrayKey = new RegistryKey<IReadOnlyList<int>>(
+            new NamespacedId("org.pub", "ro-array")
+        );
+        var roWrapKey = new RegistryKey<IReadOnlyList<int>>(new NamespacedId("org.pub", "ro-wrap"));
+        var roDictKey = new RegistryKey<IReadOnlyDictionary<string, int>>(
+            new NamespacedId("org.pub", "ro-dict")
+        );
+        var tillKey = new RegistryKey<TillOrder>(new NamespacedId("org.pub", "till-order"));
+
+        Assert.Equal(
+            PortStatus.Ready,
+            publisher.Define(roListKey).Register(entryId, new List<int> { 1, 2 })
+        );
+        Assert.Equal(
+            PortStatus.Ready,
+            publisher.Define(roArrayKey).Register(entryId, new[] { 1, 2 })
+        );
+        Assert.Equal(
+            PortStatus.Ready,
+            publisher.Define(roWrapKey).Register(entryId, Array.AsReadOnly(new[] { 1, 2 }))
+        );
+        Assert.Equal(
+            PortStatus.Ready,
+            publisher
+                .Define(roDictKey)
+                .Register(
+                    entryId,
+                    new Dictionary<string, int>(StringComparer.Ordinal) { ["a"] = 10, ["b"] = 20 }
+                )
+        );
+        Assert.Equal(
+            PortStatus.Ready,
+            publisher.Define(tillKey).Register(entryId, new TillOrder([1000, 5000]))
+        );
+
+        publisher.Publish();
+
+        var reader1 = hub.CreateTransaction("org.reader1", scope, static () => true);
+        var reader2 = hub.CreateTransaction("org.reader2", scope, static () => true);
+
+        VerifyFrozenListAcrossReaders(reader1, reader2, roListKey, entryId);
+        VerifyFrozenListAcrossReaders(reader1, reader2, roArrayKey, entryId);
+        VerifyFrozenListAcrossReaders(reader1, reader2, roWrapKey, entryId);
+
+        Assert.True(reader1.Read(tillKey).TryGet(entryId, out TillOrder order1));
+        Assert.True(reader2.Read(tillKey).TryGet(entryId, out TillOrder order2));
+        AssertSyncRootIsIndependent(order1.Denominations);
+        Assert.Equal([1000, 5000], order2.Denominations);
+
+        Assert.True(
+            reader1.Read(roDictKey).TryGet(entryId, out IReadOnlyDictionary<string, int> dict1)
+        );
+        Assert.True(
+            reader2.Read(roDictKey).TryGet(entryId, out IReadOnlyDictionary<string, int> dict2)
+        );
+        AssertSyncRootIsIndependent(dict1);
+        AssertSyncRootIsIndependent(dict1.Keys);
+        AssertSyncRootIsIndependent(dict1.Values);
+        Assert.Equal(10, dict2["a"]);
+        Assert.Equal(20, dict2["b"]);
+    }
+
+    private static void VerifyFrozenListAcrossReaders(
+        RegistryHub.RegistryTransaction reader1,
+        RegistryHub.RegistryTransaction reader2,
+        RegistryKey<IReadOnlyList<int>> key,
+        NamespacedId entryId
+    )
+    {
+        IRegistry<NamespacedId, IReadOnlyList<int>> reg1 = reader1.Read(key);
+        IRegistry<NamespacedId, IReadOnlyList<int>> reg2 = reader2.Read(key);
+        AssertSyncRootIsIndependent(reg1.Ids);
+        Assert.Equal([entryId], reg2.Ids);
+        Assert.True(reg1.TryGet(entryId, out IReadOnlyList<int> list1));
+        AssertSyncRootIsIndependent(list1);
+        Assert.True(reg2.TryGet(reg2.Ids[0], out IReadOnlyList<int> list2));
+        Assert.Equal([1, 2], list2);
+    }
+
+    [Fact]
+    public void ConcreteReadOnlyWrappersCloneBackingStoragePerReadAcrossTwoReaders()
+    {
+        var hub = new RegistryHub();
+        using var scope = new TeardownScope();
+        var publisher = hub.CreateTransaction("org.pub", scope, static () => true);
+        var entryId = new NamespacedId("org.pub", "entry");
+
+        var bclListKey = new RegistryKey<ReadOnlyCollection<int>>(
+            new NamespacedId("org.pub", "bcl-list")
+        );
+        var bclDictKey = new RegistryKey<ReadOnlyDictionary<string, int>>(
+            new NamespacedId("org.pub", "bcl-dict")
+        );
+
+        Assert.Equal(
+            PortStatus.Ready,
+            publisher.Define(bclListKey).Register(entryId, new ReadOnlyCollection<int>([1, 2]))
+        );
+        Assert.Equal(
+            PortStatus.Ready,
+            publisher
+                .Define(bclDictKey)
+                .Register(
+                    entryId,
+                    new ReadOnlyDictionary<string, int>(
+                        new Dictionary<string, int>(StringComparer.Ordinal) { ["a"] = 10 }
+                    )
+                )
+        );
+
+        publisher.Publish();
+
+        var reader1 = hub.CreateTransaction("org.reader1", scope, static () => true);
+        var reader2 = hub.CreateTransaction("org.reader2", scope, static () => true);
+
+        Assert.True(reader1.Read(bclListKey).TryGet(entryId, out ReadOnlyCollection<int> bclList1));
+        if (((ICollection)bclList1).SyncRoot is IList mutableBclList)
+        {
+            mutableBclList[0] = 44;
+        }
+
+        Assert.True(reader2.Read(bclListKey).TryGet(entryId, out ReadOnlyCollection<int> bclList2));
+        Assert.Equal<int>([1, 2], bclList2);
+
+        Assert.True(
+            reader1.Read(bclDictKey).TryGet(entryId, out ReadOnlyDictionary<string, int> bclDict1)
+        );
+        if (((ICollection)bclDict1).SyncRoot is IDictionary mutableBclDict)
+        {
+            mutableBclDict["a"] = 999;
+        }
+
+        Assert.True(
+            reader2.Read(bclDictKey).TryGet(entryId, out ReadOnlyDictionary<string, int> bclDict2)
+        );
+        Assert.Equal(10, bclDict2["a"]);
+    }
+
+    private static void AssertSyncRootIsIndependent(object view)
+    {
+        ICollection collection = Assert.IsAssignableFrom<ICollection>(view);
+        object syncRoot = collection.SyncRoot;
+        Assert.NotNull(syncRoot);
+        Assert.NotSame(view, syncRoot);
+        Assert.False(syncRoot is Array);
+        Assert.False(syncRoot is IList);
+        Assert.False(syncRoot is IDictionary);
+        Assert.False(syncRoot is ICollection);
+    }
+
+    [Fact]
+    public void NativePointerTypesAreRejectedDirectAndNestedBeforeStaging()
+    {
+        var hub = new RegistryHub();
+        using var scope = new TeardownScope();
+        var tx = hub.CreateTransaction("org.example.mod", scope, static () => true);
+        var id = new NamespacedId("org.example.mod", "ptr");
+
+        var intPtrKey = new RegistryKey<IntPtr>(new NamespacedId("org.example.mod", "intptr"));
+        var uintPtrKey = new RegistryKey<UIntPtr>(new NamespacedId("org.example.mod", "uintptr"));
+        var listPtrKey = new RegistryKey<List<UIntPtr>>(
+            new NamespacedId("org.example.mod", "list-uintptr")
+        );
+        var arrayPtrKey = new RegistryKey<IntPtr[]>(
+            new NamespacedId("org.example.mod", "array-intptr")
+        );
+
+        IContentRegistry<IntPtr> intPtrReg = tx.Define(intPtrKey);
+        IContentRegistry<UIntPtr> uintPtrReg = tx.Define(uintPtrKey);
+        IContentRegistry<List<UIntPtr>> listPtrReg = tx.Define(listPtrKey);
+        IContentRegistry<IntPtr[]> arrayPtrReg = tx.Define(arrayPtrKey);
+
+        Assert.Equal(PortStatus.Invalid, intPtrReg.Register(id, new IntPtr(42)));
+        Assert.Equal(PortStatus.Invalid, uintPtrReg.Register(id, new UIntPtr(42)));
+        Assert.Equal(PortStatus.Invalid, listPtrReg.Register(id, [new UIntPtr(7)]));
+        Assert.Equal(PortStatus.Invalid, arrayPtrReg.Register(id, [new IntPtr(7)]));
+
+        Assert.Equal(0, intPtrReg.Count);
+        Assert.Equal(0, uintPtrReg.Count);
+        Assert.Equal(0, listPtrReg.Count);
+        Assert.Equal(0, arrayPtrReg.Count);
+
+        tx.Publish();
+        Assert.Equal(0, tx.Read(intPtrKey).Count);
+        Assert.Equal(0, tx.Read(uintPtrKey).Count);
+        Assert.Equal(0, tx.Read(listPtrKey).Count);
+        Assert.Equal(0, tx.Read(arrayPtrKey).Count);
+    }
+
+    [Fact]
+    public void SharedDiamondDagDictionariesPreserveLinearCopyCountWithoutExponentialExpansion()
+    {
+        var hub = new RegistryHub();
+        using var scope = new TeardownScope();
+        var tx = hub.CreateTransaction("org.dag.mod", scope, static () => true);
+        var id = new NamespacedId("org.dag.mod", "root");
+
+        var dictKey = new RegistryKey<Dictionary<string, IDictionary>>(
+            new NamespacedId("org.dag.mod", "dict-dag")
+        );
+        var roDictKey = new RegistryKey<ReadOnlyDictionary<string, IDictionary>>(
+            new NamespacedId("org.dag.mod", "ro-dict-dag")
+        );
+
+        var dictRoot = new Dictionary<string, IDictionary>(StringComparer.Ordinal);
+        var roRoot = new ReadOnlyDictionary<string, IDictionary>(
+            new Dictionary<string, IDictionary>(StringComparer.Ordinal)
+        );
+        for (int i = 0; i < 8; i++)
+        {
+            dictRoot = new Dictionary<string, IDictionary>(StringComparer.Ordinal)
+            {
+                ["left"] = dictRoot,
+                ["right"] = dictRoot,
+            };
+            roRoot = new ReadOnlyDictionary<string, IDictionary>(
+                new Dictionary<string, IDictionary>(StringComparer.Ordinal)
+                {
+                    ["left"] = roRoot,
+                    ["right"] = roRoot,
+                }
+            );
+        }
+
+        IContentRegistry<Dictionary<string, IDictionary>> dictReg = tx.Define(dictKey);
+        IContentRegistry<ReadOnlyDictionary<string, IDictionary>> roReg = tx.Define(roDictKey);
+        Assert.Equal(PortStatus.Ready, dictReg.Register(id, dictRoot));
+        Assert.Equal(PortStatus.Ready, roReg.Register(id, roRoot));
+
+        Assert.True(dictReg.TryGet(id, out Dictionary<string, IDictionary> stagedDict));
+        Assert.Equal(9, CountDistinctDictionaries(stagedDict));
+        Assert.NotSame(dictRoot, stagedDict);
+
+        Assert.True(roReg.TryGet(id, out ReadOnlyDictionary<string, IDictionary> stagedRo));
+        Assert.Equal(9, CountDistinctDictionaries(stagedRo));
+        Assert.NotSame(roRoot, stagedRo);
+
+        tx.Publish();
+        Assert.True(tx.Read(dictKey).TryGet(id, out Dictionary<string, IDictionary> frozenDict));
+        Assert.Equal(9, CountDistinctDictionaries(frozenDict));
+        Assert.True(
+            tx.Read(roDictKey).TryGet(id, out ReadOnlyDictionary<string, IDictionary> frozenRo)
+        );
+        Assert.Equal(9, CountDistinctDictionaries(frozenRo));
+    }
+
+    private static int CountDistinctDictionaries(IDictionary root)
+    {
+        var seen = new HashSet<object>(ReferenceEqualityComparer.Instance);
+        var stack = new Stack<IDictionary>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            IDictionary current = stack.Pop();
+            if (!seen.Add(current))
+            {
+                continue;
+            }
+
+            if (current.Contains("left") && current.Contains("right"))
+            {
+                Assert.Same(current["left"], current["right"]);
+                stack.Push((IDictionary)current["left"]!);
+                stack.Push((IDictionary)current["right"]!);
+            }
+        }
+
+        return seen.Count;
+    }
+
+    [Fact]
+    public void SelfReferentialReadOnlyCollectionOfIListTerminatesAndClonesCleanly()
+    {
+        var hub = new RegistryHub();
+        using var scope = new TeardownScope();
+        var tx = hub.CreateTransaction("org.cycle.mod", scope, static () => true);
+        var key = new RegistryKey<ReadOnlyCollection<IList>>(
+            new NamespacedId("org.cycle.mod", "self")
+        );
+        var id = new NamespacedId("org.cycle.mod", "loop");
+
+        var backing = new IList[1];
+        var self = new ReadOnlyCollection<IList>(backing);
+        backing[0] = self;
+
+        IContentRegistry<ReadOnlyCollection<IList>> reg = tx.Define(key);
+        Assert.Equal(PortStatus.Ready, reg.Register(id, self));
+        Assert.True(reg.TryGet(id, out ReadOnlyCollection<IList> staged));
+        Assert.NotSame(self, staged);
+        Assert.Same(staged, staged[0]);
+
+        tx.Publish();
+        Assert.True(tx.Read(key).TryGet(id, out ReadOnlyCollection<IList> frozen));
+        Assert.NotSame(self, frozen);
+        Assert.Same(frozen, frozen[0]);
+    }
+
+    [Fact]
+    public void WarmReadsOfFrozenTillOrderAndProductSpecAllocateZeroBytes()
+    {
+        var hub = new RegistryHub();
+        using var scope = new TeardownScope();
+        var publisher = hub.CreateTransaction("org.pub", scope, static () => true);
+        var id = new NamespacedId("org.pub", "item");
+        var tag = new NamespacedId("org.pub", "tag");
+
+        var tillKey = new RegistryKey<TillOrder>(new NamespacedId("org.pub", "till"));
+        var specKey = new RegistryKey<ProductSpec>(new NamespacedId("org.pub", "products"));
+        var spec = new ProductSpec(
+            new TextRef(id, "Title"),
+            new TextRef(id, "Circle"),
+            GoodsFormat.Doujin,
+            Heat: 1,
+            PriceYen: 1200,
+            WholesaleYen: 700,
+            Tags: [tag],
+            Quality: 3,
+            Hype: 2,
+            Limited: false,
+            Distributor: id,
+            Presentation: id
+        );
+
+        Assert.Equal(
+            PortStatus.Ready,
+            publisher.Define(tillKey).Register(id, new TillOrder([1000, 5000]))
+        );
+        Assert.Equal(PortStatus.Ready, publisher.Define(specKey).Register(id, spec));
+        publisher.Publish();
+
+        var reader = hub.CreateTransaction("org.reader", scope, static () => true);
+        for (int i = 0; i < 1_000; i++)
+        {
+            Assert.True(reader.Read(tillKey).TryGet(id, out _));
+            Assert.True(reader.Read(specKey).TryGet(id, out _));
+        }
+
+        long tillSum = 0;
+        long beforeTill = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 10_000; i++)
+        {
+            if (reader.Read(tillKey).TryGet(id, out TillOrder order))
+            {
+                tillSum += order.Denominations[0] + order.Denominations[1];
+            }
+        }
+
+        long tillAllocated = GC.GetAllocatedBytesForCurrentThread() - beforeTill;
+
+        long specSum = 0;
+        long beforeSpec = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 10_000; i++)
+        {
+            if (reader.Read(specKey).TryGet(id, out ProductSpec readSpec))
+            {
+                specSum += readSpec.PriceYen + readSpec.Tags.Count;
+            }
+        }
+
+        long specAllocated = GC.GetAllocatedBytesForCurrentThread() - beforeSpec;
+
+        Assert.Equal(60_000_000L, tillSum);
+        Assert.Equal(0L, tillAllocated);
+        Assert.Equal(12_010_000L, specSum);
+        Assert.Equal(0L, specAllocated);
+    }
+
+    private sealed class DictionaryRowHolder(
+        List<int> selected,
+        Dictionary<string, IReadOnlyList<int>> data
+    )
+    {
+        public readonly List<int> Selected = selected;
+        public readonly Dictionary<string, IReadOnlyList<int>> Data = data;
+    }
+
+    private sealed class SortedRowHolder(
+        List<int> selected,
+        SortedDictionary<string, IReadOnlyList<int>> data
+    )
+    {
+        public readonly List<int> Selected = selected;
+        public readonly SortedDictionary<string, IReadOnlyList<int>> Data = data;
+    }
+
+    [Theory]
+    [InlineData("a_selected", "z_all")]
+    [InlineData("z_selected", "a_all")]
+    public void SharedConcreteDictionariesUnderMutableAndFrozenPathsIsolateNestedListsInBothOrders(
+        string holderKey,
+        string directKey
+    )
+    {
+        var hub = new RegistryHub();
+        using var scope = new TeardownScope();
+        var tx = hub.CreateTransaction("org.nested.mod", scope, static () => true);
+        var id = new NamespacedId("org.nested.mod", "entry");
+
+        var dictGraphKey = new RegistryKey<SortedDictionary<string, object>>(
+            new NamespacedId("org.nested.mod", $"dict-{holderKey}")
+        );
+        var sortedGraphKey = new RegistryKey<SortedDictionary<string, object>>(
+            new NamespacedId("org.nested.mod", $"sorted-{holderKey}")
+        );
+
+        var dictList = new List<int> { 3, 8 };
+        var dictRow = new Dictionary<string, IReadOnlyList<int>>(StringComparer.Ordinal)
+        {
+            ["all"] = dictList,
+        };
+        var dictGraph = new SortedDictionary<string, object>(StringComparer.Ordinal)
+        {
+            [holderKey] = new DictionaryRowHolder(dictList, dictRow),
+            [directKey] = new List<Dictionary<string, IReadOnlyList<int>>> { dictRow },
+        };
+
+        var sortedList = new List<int> { 3, 8 };
+        var sortedRow = new SortedDictionary<string, IReadOnlyList<int>>(StringComparer.Ordinal)
+        {
+            ["all"] = sortedList,
+        };
+        var sortedGraph = new SortedDictionary<string, object>(StringComparer.Ordinal)
+        {
+            [holderKey] = new SortedRowHolder(sortedList, sortedRow),
+            [directKey] = new List<SortedDictionary<string, IReadOnlyList<int>>> { sortedRow },
+        };
+
+        Assert.Equal(PortStatus.Ready, tx.Define(dictGraphKey).Register(id, dictGraph));
+        Assert.Equal(PortStatus.Ready, tx.Define(sortedGraphKey).Register(id, sortedGraph));
+        tx.Publish();
+
+        Assert.True(
+            tx.Read(dictGraphKey).TryGet(id, out SortedDictionary<string, object> readDictGraph)
+        );
+        var directDictRows = Assert.IsAssignableFrom<
+            IReadOnlyList<Dictionary<string, IReadOnlyList<int>>>
+        >(readDictGraph[directKey]);
+        IReadOnlyList<int> directDictList = directDictRows[0]["all"];
+        var readDictHolder = Assert.IsType<DictionaryRowHolder>(readDictGraph[holderKey]);
+        AssertIsolatedNestedFrozenList(directDictList, readDictHolder.Selected);
+
+        Assert.True(
+            tx.Read(sortedGraphKey).TryGet(id, out SortedDictionary<string, object> readSortedGraph)
+        );
+        var directSortedRows = Assert.IsAssignableFrom<
+            IReadOnlyList<SortedDictionary<string, IReadOnlyList<int>>>
+        >(readSortedGraph[directKey]);
+        IReadOnlyList<int> directSortedList = directSortedRows[0]["all"];
+        var readSortedHolder = Assert.IsType<SortedRowHolder>(readSortedGraph[holderKey]);
+        AssertIsolatedNestedFrozenList(directSortedList, readSortedHolder.Selected);
+    }
+
+    private static void AssertIsolatedNestedFrozenList(
+        IReadOnlyList<int> direct,
+        List<int> selected
+    )
+    {
+        Assert.NotSame(selected, direct);
+        Assert.False(direct is List<int>);
+        Assert.False(direct is IList<int> typedList && !typedList.IsReadOnly);
+        Assert.False(direct is IList rawList && !rawList.IsReadOnly);
+        AssertSyncRootIsIndependent(direct);
+        Assert.Equal([3, 8], direct);
+
+        selected.Add(77);
+
+        Assert.Equal(2, direct.Count);
+        Assert.Equal([3, 8], direct);
     }
 }

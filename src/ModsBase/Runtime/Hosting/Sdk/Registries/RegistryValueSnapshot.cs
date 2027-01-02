@@ -8,6 +8,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using DojinshiShop.ModsBase.Domain.Sdk;
+using DojinshiShop.ModsBase.Domain.Sdk.Shop;
 
 namespace DojinshiShop.ModsBase.Runtime.Hosting.Sdk.Registries;
 
@@ -23,6 +24,9 @@ internal static class RegistryValueSnapshot
     private static readonly ConcurrentDictionary<Type, FieldInfo[]> s_instanceFields = new();
     private static readonly Type s_cultureAwareComparerType =
         StringComparer.CurrentCulture.GetType();
+    private static readonly Type s_domainSnapshotListDefinition = new TillOrder([1])
+        .Denominations.GetType()
+        .GetGenericTypeDefinition();
 
     private sealed class ObjectReferenceComparer : IEqualityComparer<object>
     {
@@ -33,17 +37,24 @@ internal static class RegistryValueSnapshot
         public int GetHashCode(object obj) => RuntimeHelpers.GetHashCode(obj);
     }
 
-    private sealed class VisitKeyComparer : IEqualityComparer<(object Instance, bool WrapReadOnly)>
+    private enum CopyMode
+    {
+        Mutable,
+        ConcreteFrozenValues,
+        FrozenView,
+    }
+
+    private sealed class VisitKeyComparer : IEqualityComparer<(object Instance, CopyMode Mode)>
     {
         internal static VisitKeyComparer Instance { get; } = new();
 
         public bool Equals(
-            (object Instance, bool WrapReadOnly) x,
-            (object Instance, bool WrapReadOnly) y
-        ) => ReferenceEquals(x.Instance, y.Instance) && x.WrapReadOnly == y.WrapReadOnly;
+            (object Instance, CopyMode Mode) x,
+            (object Instance, CopyMode Mode) y
+        ) => ReferenceEquals(x.Instance, y.Instance) && x.Mode == y.Mode;
 
-        public int GetHashCode((object Instance, bool WrapReadOnly) obj) =>
-            HashCode.Combine(RuntimeHelpers.GetHashCode(obj.Instance), obj.WrapReadOnly);
+        public int GetHashCode((object Instance, CopyMode Mode) obj) =>
+            HashCode.Combine(RuntimeHelpers.GetHashCode(obj.Instance), obj.Mode);
     }
 
     internal static bool IsSupported<TEntry>(TEntry value)
@@ -64,7 +75,7 @@ internal static class RegistryValueSnapshot
             return value;
         }
 
-        var visited = new Dictionary<(object Instance, bool WrapReadOnly), object>(
+        var visited = new Dictionary<(object Instance, CopyMode Mode), object>(
             VisitKeyComparer.Instance
         );
         return (TEntry)CopyObject(value, typeof(TEntry), wrapReadOnly, visited)!;
@@ -118,17 +129,17 @@ internal static class RegistryValueSnapshot
             return cached;
         }
 
+        if (IsUnsupportedType(type))
+        {
+            return false;
+        }
+
         if (IsScalarImmutable(type))
         {
             return true;
         }
 
-        if ((!type.IsValueType && !type.IsSealed) || type.IsArray || IsUnsupportedType(type))
-        {
-            return false;
-        }
-
-        if (type.IsGenericType && IsKnownCollectionDefinition(type.GetGenericTypeDefinition()))
+        if ((!type.IsValueType && !type.IsSealed) || type.IsArray)
         {
             return false;
         }
@@ -141,12 +152,64 @@ internal static class RegistryValueSnapshot
 
         try
         {
+            if (
+                type.IsGenericType
+                && TryComputeGenericCollectionImmutability(
+                    type,
+                    visiting,
+                    out bool collectionImmutable,
+                    out hitCycle
+                )
+            )
+            {
+                return collectionImmutable;
+            }
+
             return AreAllFieldsDeeplyImmutable(type, visiting, out hitCycle);
         }
         finally
         {
             visiting.Remove(type);
         }
+    }
+
+    private static bool TryComputeGenericCollectionImmutability(
+        Type type,
+        HashSet<Type> visiting,
+        out bool isImmutable,
+        out bool hitCycle
+    )
+    {
+        hitCycle = false;
+        Type def = type.GetGenericTypeDefinition();
+        if (def == typeof(FrozenListView<>) || def == s_domainSnapshotListDefinition)
+        {
+            isImmutable = ComputeDeeplyImmutableType(
+                type.GetGenericArguments()[0],
+                visiting,
+                out hitCycle
+            );
+            return true;
+        }
+
+        if (def == typeof(FrozenDictionaryView<,>))
+        {
+            Type[] args = type.GetGenericArguments();
+            bool keyImmutable = ComputeDeeplyImmutableType(args[0], visiting, out bool keyCycle);
+            bool valImmutable = ComputeDeeplyImmutableType(args[1], visiting, out bool valCycle);
+            hitCycle = keyCycle || valCycle;
+            isImmutable = keyImmutable && valImmutable && !hitCycle;
+            return true;
+        }
+
+        if (IsKnownCollectionDefinition(def))
+        {
+            isImmutable = false;
+            return true;
+        }
+
+        isImmutable = false;
+        return false;
     }
 
     private static bool AreAllFieldsDeeplyImmutable(
@@ -188,14 +251,14 @@ internal static class RegistryValueSnapshot
     private static bool IsSupportedGraph(object value, HashSet<object> seen)
     {
         Type type = value.GetType();
-        if (IsScalarImmutable(type))
-        {
-            return true;
-        }
-
         if (IsUnsupportedType(type))
         {
             return false;
+        }
+
+        if (IsScalarImmutable(type))
+        {
+            return true;
         }
 
         if (!type.IsValueType && !seen.Add(value))
@@ -228,7 +291,11 @@ internal static class RegistryValueSnapshot
 
     private static bool IsSupportedArray(Array array, HashSet<object> seen)
     {
-        if (array.Rank != 1 || array.GetLowerBound(0) != 0)
+        if (
+            array.Rank != 1
+            || array.GetLowerBound(0) != 0
+            || IsUnsupportedType(array.GetType().GetElementType()!)
+        )
         {
             return false;
         }
@@ -249,6 +316,14 @@ internal static class RegistryValueSnapshot
     {
         Type def = type.GetGenericTypeDefinition();
         Type[] args = type.GetGenericArguments();
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (IsUnsupportedType(args[i]))
+            {
+                return false;
+            }
+        }
+
         if (def == typeof(Dictionary<,>))
         {
             object? comparer = type.GetProperty("Comparer")?.GetValue(value);
@@ -284,15 +359,19 @@ internal static class RegistryValueSnapshot
 
         if (def == typeof(ReadOnlyDictionary<,>))
         {
-            return IsSupportedReadOnlyDictionary(value, type, seen);
+            return IsSupportedInnerDictionary(ExtractInnerDictionary(value, type), seen);
+        }
+
+        if (def == typeof(FrozenDictionaryView<,>))
+        {
+            return IsSupportedInnerDictionary(((IFrozenDictionaryView)value).InnerDictionary, seen);
         }
 
         return AreSequenceItemsSupported((IEnumerable)value, seen);
     }
 
-    private static bool IsSupportedReadOnlyDictionary(object value, Type type, HashSet<object> seen)
+    private static bool IsSupportedInnerDictionary(object? inner, HashSet<object> seen)
     {
-        object? inner = ExtractInnerDictionary(value, type);
         if (inner is null)
         {
             return false;
@@ -412,23 +491,12 @@ internal static class RegistryValueSnapshot
             return false;
         }
 
-        if (type.IsGenericType)
+        if (
+            type.IsGenericType
+            && TryCheckGenericCollectionMutable(value, type, seen, out bool collectionMutable)
+        )
         {
-            Type def = type.GetGenericTypeDefinition();
-            if (
-                def == typeof(List<>)
-                || def == typeof(Dictionary<,>)
-                || def == typeof(SortedDictionary<,>)
-                || def == typeof(HashSet<>)
-            )
-            {
-                return true;
-            }
-
-            if (def == typeof(ReadOnlyCollection<>) || def == typeof(ReadOnlyDictionary<,>))
-            {
-                return AnyEnumerableElementMutable((IEnumerable)value, seen);
-            }
+            return collectionMutable;
         }
 
         FieldInfo[] fields = GetInstanceFields(type);
@@ -449,6 +517,48 @@ internal static class RegistryValueSnapshot
         return false;
     }
 
+    private static bool TryCheckGenericCollectionMutable(
+        object value,
+        Type type,
+        HashSet<object> seen,
+        out bool isMutable
+    )
+    {
+        Type def = type.GetGenericTypeDefinition();
+        if (
+            def == typeof(List<>)
+            || def == typeof(Dictionary<,>)
+            || def == typeof(SortedDictionary<,>)
+            || def == typeof(HashSet<>)
+            || def == typeof(ReadOnlyCollection<>)
+            || def == typeof(ReadOnlyDictionary<,>)
+        )
+        {
+            isMutable = true;
+            return true;
+        }
+
+        if (def == typeof(FrozenListView<>) || def == s_domainSnapshotListDefinition)
+        {
+            isMutable =
+                !IsDeeplyImmutableType(type.GetGenericArguments()[0])
+                && AnyEnumerableElementMutable((IEnumerable)value, seen);
+            return true;
+        }
+
+        if (def == typeof(FrozenDictionaryView<,>))
+        {
+            Type[] args = type.GetGenericArguments();
+            isMutable =
+                !(IsDeeplyImmutableType(args[0]) && IsDeeplyImmutableType(args[1]))
+                && AnyDictionaryEntryMutable(((IFrozenDictionaryView)value).InnerDictionary, seen);
+            return true;
+        }
+
+        isMutable = false;
+        return false;
+    }
+
     private static bool AnyEnumerableElementMutable(IEnumerable sequence, HashSet<object> seen)
     {
         foreach (object? item in sequence)
@@ -462,11 +572,27 @@ internal static class RegistryValueSnapshot
         return false;
     }
 
+    private static bool AnyDictionaryEntryMutable(IDictionary dictionary, HashSet<object> seen)
+    {
+        foreach (DictionaryEntry entry in dictionary)
+        {
+            if (
+                ContainsMutableState(entry.Key, seen)
+                || (entry.Value is not null && ContainsMutableState(entry.Value, seen))
+            )
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static object? CopyObject(
         object? value,
         Type targetType,
         bool wrapReadOnly,
-        Dictionary<(object Instance, bool WrapReadOnly), object> visited
+        Dictionary<(object Instance, CopyMode Mode), object> visited
     )
     {
         if (value is null)
@@ -480,9 +606,10 @@ internal static class RegistryValueSnapshot
             return value;
         }
 
+        CopyMode mode = ResolveCopyMode(runtimeType, targetType, wrapReadOnly);
         if (
             !runtimeType.IsValueType
-            && visited.TryGetValue((value, wrapReadOnly), out object? existing)
+            && visited.TryGetValue((value, mode), out object? existing)
             && targetType.IsInstanceOfType(existing)
         )
         {
@@ -491,55 +618,108 @@ internal static class RegistryValueSnapshot
 
         if (value is Array array)
         {
-            return CopyArray(array, targetType, wrapReadOnly, visited);
+            return CopyArray(array, mode, visited);
         }
 
         if (runtimeType.IsGenericType)
         {
-            object? copiedCollection = TryCopyGenericCollection(
-                value,
-                runtimeType,
-                targetType,
-                wrapReadOnly,
-                visited
-            );
+            object? copiedCollection = TryCopyGenericCollection(value, runtimeType, mode, visited);
             if (copiedCollection is not null)
             {
                 return copiedCollection;
             }
         }
 
-        return CopyFields(value, runtimeType, wrapReadOnly, visited);
+        return CopyFields(value, runtimeType, visited);
+    }
+
+    private static CopyMode ResolveCopyMode(Type runtimeType, Type targetType, bool wrapReadOnly)
+    {
+        if (WillWrapAsFrozenView(runtimeType, targetType, wrapReadOnly))
+        {
+            return CopyMode.FrozenView;
+        }
+
+        if (wrapReadOnly && runtimeType.IsGenericType)
+        {
+            Type def = runtimeType.GetGenericTypeDefinition();
+            if (def == typeof(Dictionary<,>) || def == typeof(SortedDictionary<,>))
+            {
+                return CopyMode.ConcreteFrozenValues;
+            }
+        }
+
+        return CopyMode.Mutable;
+    }
+
+    private static bool WillWrapAsFrozenView(Type runtimeType, Type targetType, bool wrapReadOnly)
+    {
+        if (runtimeType.IsArray)
+        {
+            return wrapReadOnly
+                && targetType.IsAssignableFrom(
+                    typeof(FrozenListView<>).MakeGenericType(runtimeType.GetElementType()!)
+                );
+        }
+
+        if (!runtimeType.IsGenericType)
+        {
+            return false;
+        }
+
+        Type def = runtimeType.GetGenericTypeDefinition();
+        if (def == typeof(FrozenListView<>) || def == typeof(FrozenDictionaryView<,>))
+        {
+            return true;
+        }
+
+        if (def == s_domainSnapshotListDefinition)
+        {
+            return targetType.IsAssignableFrom(
+                typeof(FrozenListView<>).MakeGenericType(runtimeType.GetGenericArguments()[0])
+            );
+        }
+
+        if (!wrapReadOnly)
+        {
+            return false;
+        }
+
+        if (def == typeof(List<>) || def == typeof(ReadOnlyCollection<>))
+        {
+            return targetType.IsAssignableFrom(
+                typeof(FrozenListView<>).MakeGenericType(runtimeType.GetGenericArguments()[0])
+            );
+        }
+
+        return (
+                def == typeof(Dictionary<,>)
+                || def == typeof(SortedDictionary<,>)
+                || def == typeof(ReadOnlyDictionary<,>)
+            )
+            && targetType.IsAssignableFrom(
+                typeof(FrozenDictionaryView<,>).MakeGenericType(runtimeType.GetGenericArguments())
+            );
     }
 
     private static object CopyArray(
         Array array,
-        Type targetType,
-        bool wrapReadOnly,
-        Dictionary<(object Instance, bool WrapReadOnly), object> visited
+        CopyMode mode,
+        Dictionary<(object Instance, CopyMode Mode), object> visited
     )
     {
         Type elementType = array.GetType().GetElementType()!;
         var cloned = (Array)array.Clone();
-        object result = cloned;
-        bool wrapped = false;
-        if (wrapReadOnly)
-        {
-            Type readOnlyType = typeof(ReadOnlyCollection<>).MakeGenericType(elementType);
-            if (targetType.IsAssignableFrom(readOnlyType))
-            {
-                result = Activator.CreateInstance(readOnlyType, cloned)!;
-                wrapped = true;
-            }
-        }
+        bool wrapAsFrozen = mode == CopyMode.FrozenView;
+        object result = wrapAsFrozen ? CreateFrozenListView(elementType, cloned) : cloned;
 
-        visited[(array, wrapped)] = result;
+        visited[(array, mode)] = result;
         if (!IsDeeplyImmutableType(elementType))
         {
             for (int i = 0; i < cloned.Length; i++)
             {
                 object? item = cloned.GetValue(i);
-                cloned.SetValue(CopyObject(item, elementType, wrapReadOnly: false, visited), i);
+                cloned.SetValue(CopyObject(item, elementType, wrapAsFrozen, visited), i);
             }
         }
 
@@ -549,40 +729,52 @@ internal static class RegistryValueSnapshot
     private static object? TryCopyGenericCollection(
         object value,
         Type runtimeType,
-        Type targetType,
-        bool wrapReadOnly,
-        Dictionary<(object Instance, bool WrapReadOnly), object> visited
+        CopyMode mode,
+        Dictionary<(object Instance, CopyMode Mode), object> visited
     )
     {
         Type definition = runtimeType.GetGenericTypeDefinition();
         if (definition == typeof(List<>))
         {
-            return CopyList(value, runtimeType, targetType, wrapReadOnly, visited);
+            return CopyList(value, runtimeType, mode, visited);
         }
 
         if (definition == typeof(Dictionary<,>))
         {
-            return CopyDictionary(value, runtimeType, targetType, wrapReadOnly, visited);
+            return CopyDictionary(value, runtimeType, mode, visited);
         }
 
         if (definition == typeof(SortedDictionary<,>))
         {
-            return CopySortedDictionary(value, runtimeType, targetType, wrapReadOnly, visited);
+            return CopySortedDictionary(value, runtimeType, mode, visited);
         }
 
         if (definition == typeof(HashSet<>))
         {
-            return CopyHashSet(value, runtimeType, wrapReadOnly, visited);
+            return CopyHashSet(value, runtimeType, visited);
         }
 
         if (definition == typeof(ReadOnlyCollection<>))
         {
-            return CopyReadOnlyCollection(value, runtimeType, wrapReadOnly, visited);
+            return CopyReadOnlyCollection(value, runtimeType, mode, visited);
         }
 
         if (definition == typeof(ReadOnlyDictionary<,>))
         {
-            return CopyReadOnlyDictionary(value, runtimeType, wrapReadOnly, visited);
+            return CopyReadOnlyDictionary(value, runtimeType, mode, visited);
+        }
+
+        if (
+            definition == typeof(FrozenListView<>)
+            || (definition == s_domainSnapshotListDefinition && mode == CopyMode.FrozenView)
+        )
+        {
+            return CopyFrozenListView(value, runtimeType, visited);
+        }
+
+        if (definition == typeof(FrozenDictionaryView<,>))
+        {
+            return CopyFrozenDictionaryView(value, runtimeType, visited);
         }
 
         return null;
@@ -591,35 +783,30 @@ internal static class RegistryValueSnapshot
     private static object CopyList(
         object value,
         Type runtimeType,
-        Type targetType,
-        bool wrapReadOnly,
-        Dictionary<(object Instance, bool WrapReadOnly), object> visited
+        CopyMode mode,
+        Dictionary<(object Instance, CopyMode Mode), object> visited
     )
     {
         Type elementType = runtimeType.GetGenericArguments()[0];
         var source = (IList)value;
-        if (wrapReadOnly)
+        if (mode == CopyMode.FrozenView)
         {
-            Type readOnlyType = typeof(ReadOnlyCollection<>).MakeGenericType(elementType);
-            if (targetType.IsAssignableFrom(readOnlyType))
+            Array backing = Array.CreateInstance(elementType, source.Count);
+            object wrapped = CreateFrozenListView(elementType, backing);
+            visited[(value, CopyMode.FrozenView)] = wrapped;
+            for (int i = 0; i < source.Count; i++)
             {
-                Array backing = Array.CreateInstance(elementType, source.Count);
-                object wrapped = Activator.CreateInstance(readOnlyType, backing)!;
-                visited[(value, true)] = wrapped;
-                for (int i = 0; i < source.Count; i++)
-                {
-                    backing.SetValue(
-                        CopyObject(source[i], elementType, wrapReadOnly: true, visited),
-                        i
-                    );
-                }
-
-                return wrapped;
+                backing.SetValue(
+                    CopyObject(source[i], elementType, wrapReadOnly: true, visited),
+                    i
+                );
             }
+
+            return wrapped;
         }
 
         var copy = (IList)Activator.CreateInstance(runtimeType, source.Count)!;
-        visited[(value, false)] = copy;
+        visited[(value, CopyMode.Mutable)] = copy;
         for (int i = 0; i < source.Count; i++)
         {
             copy.Add(CopyObject(source[i], elementType, wrapReadOnly: false, visited));
@@ -631,58 +818,45 @@ internal static class RegistryValueSnapshot
     private static object CopyDictionary(
         object value,
         Type runtimeType,
-        Type targetType,
-        bool wrapReadOnly,
-        Dictionary<(object Instance, bool WrapReadOnly), object> visited
+        CopyMode mode,
+        Dictionary<(object Instance, CopyMode Mode), object> visited
     )
     {
         Type[] args = runtimeType.GetGenericArguments();
         var source = (IDictionary)value;
         object? comparer = runtimeType.GetProperty("Comparer")?.GetValue(value);
         var copy = (IDictionary)Activator.CreateInstance(runtimeType, [source.Count, comparer])!;
-        return PopulateDictionaryCopy(value, copy, args, targetType, wrapReadOnly, visited);
+        return PopulateDictionaryCopy(value, copy, args, mode, visited);
     }
 
     private static object CopySortedDictionary(
         object value,
         Type runtimeType,
-        Type targetType,
-        bool wrapReadOnly,
-        Dictionary<(object Instance, bool WrapReadOnly), object> visited
+        CopyMode mode,
+        Dictionary<(object Instance, CopyMode Mode), object> visited
     )
     {
         Type[] args = runtimeType.GetGenericArguments();
         object? comparer = runtimeType.GetProperty("Comparer")?.GetValue(value);
         var copy = (IDictionary)Activator.CreateInstance(runtimeType, [comparer])!;
-        return PopulateDictionaryCopy(value, copy, args, targetType, wrapReadOnly, visited);
+        return PopulateDictionaryCopy(value, copy, args, mode, visited);
     }
 
     private static object PopulateDictionaryCopy(
         object value,
         IDictionary copy,
         Type[] args,
-        Type targetType,
-        bool wrapReadOnly,
-        Dictionary<(object Instance, bool WrapReadOnly), object> visited
+        CopyMode mode,
+        Dictionary<(object Instance, CopyMode Mode), object> visited
     )
     {
-        object result = copy;
-        bool wrapped = false;
-        if (wrapReadOnly)
-        {
-            Type readOnlyType = typeof(ReadOnlyDictionary<,>).MakeGenericType(args);
-            if (targetType.IsAssignableFrom(readOnlyType))
-            {
-                result = Activator.CreateInstance(readOnlyType, copy)!;
-                wrapped = true;
-            }
-        }
-
-        visited[(value, wrapped)] = result;
+        object result = mode == CopyMode.FrozenView ? CreateFrozenDictionaryView(args, copy) : copy;
+        visited[(value, mode)] = result;
+        bool wrapValues = mode != CopyMode.Mutable;
         foreach (DictionaryEntry entry in (IDictionary)value)
         {
             object copiedKey = CopyObject(entry.Key, args[0], wrapReadOnly: false, visited)!;
-            object? copiedVal = CopyObject(entry.Value, args[1], wrapReadOnly, visited);
+            object? copiedVal = CopyObject(entry.Value, args[1], wrapValues, visited);
             copy.Add(copiedKey, copiedVal);
         }
 
@@ -692,14 +866,13 @@ internal static class RegistryValueSnapshot
     private static object CopyHashSet(
         object value,
         Type runtimeType,
-        bool wrapReadOnly,
-        Dictionary<(object Instance, bool WrapReadOnly), object> visited
+        Dictionary<(object Instance, CopyMode Mode), object> visited
     )
     {
         Type elementType = runtimeType.GetGenericArguments()[0];
         object? comparer = runtimeType.GetProperty("Comparer")?.GetValue(value);
         object copy = Activator.CreateInstance(runtimeType, [comparer])!;
-        visited[(value, wrapReadOnly)] = copy;
+        visited[(value, CopyMode.Mutable)] = copy;
         MethodInfo add = runtimeType.GetMethod("Add", [elementType])!;
         foreach (object? item in (IEnumerable)value)
         {
@@ -712,15 +885,18 @@ internal static class RegistryValueSnapshot
     private static object CopyReadOnlyCollection(
         object value,
         Type runtimeType,
-        bool wrapReadOnly,
-        Dictionary<(object Instance, bool WrapReadOnly), object> visited
+        CopyMode mode,
+        Dictionary<(object Instance, CopyMode Mode), object> visited
     )
     {
         Type elementType = runtimeType.GetGenericArguments()[0];
         var source = (IList)value;
         Array backing = Array.CreateInstance(elementType, source.Count);
-        object copy = Activator.CreateInstance(runtimeType, backing)!;
-        visited[(value, wrapReadOnly)] = copy;
+        object copy =
+            mode == CopyMode.FrozenView
+                ? CreateFrozenListView(elementType, backing)
+                : Activator.CreateInstance(runtimeType, backing)!;
+        visited[(value, mode)] = copy;
         for (int i = 0; i < source.Count; i++)
         {
             backing.SetValue(CopyObject(source[i], elementType, wrapReadOnly: true, visited), i);
@@ -732,30 +908,111 @@ internal static class RegistryValueSnapshot
     private static object CopyReadOnlyDictionary(
         object value,
         Type runtimeType,
-        bool wrapReadOnly,
-        Dictionary<(object Instance, bool WrapReadOnly), object> visited
+        CopyMode mode,
+        Dictionary<(object Instance, CopyMode Mode), object> visited
     )
     {
         Type[] args = runtimeType.GetGenericArguments();
-        object inner = ExtractInnerDictionary(value, runtimeType)!;
-        Type innerType = inner.GetType();
-        object? comparer = innerType.GetProperty("Comparer")?.GetValue(inner);
-        IDictionary copy =
-            innerType.GetGenericTypeDefinition() == typeof(SortedDictionary<,>)
-                ? (IDictionary)Activator.CreateInstance(innerType, [comparer])!
-                : (IDictionary)
-                    Activator.CreateInstance(innerType, [((IDictionary)value).Count, comparer])!;
-        object wrapped = Activator.CreateInstance(runtimeType, copy)!;
-        visited[(value, wrapReadOnly)] = wrapped;
-        foreach (DictionaryEntry entry in (IDictionary)value)
+        var source = (IDictionary)value;
+        IDictionary copy = CreateEmptyInnerDictionary(
+            ExtractInnerDictionary(value, runtimeType)!,
+            source.Count
+        );
+        object wrapped =
+            mode == CopyMode.FrozenView
+                ? CreateFrozenDictionaryView(args, copy)
+                : Activator.CreateInstance(runtimeType, copy)!;
+        visited[(value, mode)] = wrapped;
+        CopyDictionaryEntries(source, copy, args, visited);
+        return wrapped;
+    }
+
+    private static object CopyFrozenListView(
+        object value,
+        Type runtimeType,
+        Dictionary<(object Instance, CopyMode Mode), object> visited
+    )
+    {
+        Type elementType = runtimeType.GetGenericArguments()[0];
+        if (IsDeeplyImmutableType(elementType))
         {
-            object copiedKey = CopyObject(entry.Key, args[0], wrapReadOnly: false, visited)!;
-            object? copiedVal = CopyObject(entry.Value, args[1], wrapReadOnly: true, visited);
-            copy.Add(copiedKey, copiedVal);
+            return value;
+        }
+
+        var source = (ICollection)value;
+        Array backing = Array.CreateInstance(elementType, source.Count);
+        object wrapped = CreateFrozenListView(elementType, backing);
+        visited[(value, CopyMode.FrozenView)] = wrapped;
+        int index = 0;
+        foreach (object? item in source)
+        {
+            backing.SetValue(CopyObject(item, elementType, wrapReadOnly: true, visited), index++);
         }
 
         return wrapped;
     }
+
+    private static object CopyFrozenDictionaryView(
+        object value,
+        Type runtimeType,
+        Dictionary<(object Instance, CopyMode Mode), object> visited
+    )
+    {
+        Type[] args = runtimeType.GetGenericArguments();
+        if (IsDeeplyImmutableType(args[0]) && IsDeeplyImmutableType(args[1]))
+        {
+            return value;
+        }
+
+        IDictionary inner = ((IFrozenDictionaryView)value).InnerDictionary;
+        IDictionary copy = CreateEmptyInnerDictionary(inner, inner.Count);
+        object wrapped = CreateFrozenDictionaryView(args, copy);
+        visited[(value, CopyMode.FrozenView)] = wrapped;
+        CopyDictionaryEntries(inner, copy, args, visited);
+        return wrapped;
+    }
+
+    private static IDictionary CreateEmptyInnerDictionary(object inner, int count)
+    {
+        Type innerType = inner.GetType();
+        object? comparer = innerType.GetProperty("Comparer")?.GetValue(inner);
+        return innerType.GetGenericTypeDefinition() == typeof(SortedDictionary<,>)
+            ? (IDictionary)Activator.CreateInstance(innerType, [comparer])!
+            : (IDictionary)Activator.CreateInstance(innerType, [count, comparer])!;
+    }
+
+    private static void CopyDictionaryEntries(
+        IDictionary source,
+        IDictionary destination,
+        Type[] args,
+        Dictionary<(object Instance, CopyMode Mode), object> visited
+    )
+    {
+        foreach (DictionaryEntry entry in source)
+        {
+            object copiedKey = CopyObject(entry.Key, args[0], wrapReadOnly: false, visited)!;
+            object? copiedVal = CopyObject(entry.Value, args[1], wrapReadOnly: true, visited);
+            destination.Add(copiedKey, copiedVal);
+        }
+    }
+
+    private static object CreateFrozenListView(Type elementType, Array backing) =>
+        Activator.CreateInstance(
+            typeof(FrozenListView<>).MakeGenericType(elementType),
+            BindingFlags.Instance | BindingFlags.NonPublic,
+            binder: null,
+            args: [backing],
+            culture: null
+        )!;
+
+    private static object CreateFrozenDictionaryView(Type[] typeArgs, IDictionary backing) =>
+        Activator.CreateInstance(
+            typeof(FrozenDictionaryView<,>).MakeGenericType(typeArgs),
+            BindingFlags.Instance | BindingFlags.NonPublic,
+            binder: null,
+            args: [backing],
+            culture: null
+        )!;
 
     private static object? ExtractInnerDictionary(object value, Type runtimeType)
     {
@@ -768,14 +1025,13 @@ internal static class RegistryValueSnapshot
     private static object CopyFields(
         object value,
         Type runtimeType,
-        bool wrapReadOnly,
-        Dictionary<(object Instance, bool WrapReadOnly), object> visited
+        Dictionary<(object Instance, CopyMode Mode), object> visited
     )
     {
         object copy = RuntimeHelpers.GetUninitializedObject(runtimeType);
         if (!runtimeType.IsValueType)
         {
-            visited[(value, wrapReadOnly)] = copy;
+            visited[(value, CopyMode.Mutable)] = copy;
         }
 
         FieldInfo[] fields = GetInstanceFields(runtimeType);
@@ -809,7 +1065,7 @@ internal static class RegistryValueSnapshot
     }
 
     private static bool IsScalarImmutable(Type type) =>
-        type.IsPrimitive
+        (type.IsPrimitive && type != typeof(IntPtr) && type != typeof(UIntPtr))
         || type.IsEnum
         || type == typeof(string)
         || type == typeof(decimal)
@@ -835,5 +1091,8 @@ internal static class RegistryValueSnapshot
         || definition == typeof(SortedDictionary<,>)
         || definition == typeof(HashSet<>)
         || definition == typeof(ReadOnlyCollection<>)
-        || definition == typeof(ReadOnlyDictionary<,>);
+        || definition == typeof(ReadOnlyDictionary<,>)
+        || definition == typeof(FrozenListView<>)
+        || definition == typeof(FrozenDictionaryView<,>)
+        || definition == s_domainSnapshotListDefinition;
 }

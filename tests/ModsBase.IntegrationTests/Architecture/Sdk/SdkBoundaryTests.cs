@@ -3,6 +3,7 @@ using System.Linq;
 using DojinshiShop.ModsBase.IntegrationTests.Architecture;
 using Mono.Cecil;
 using NetArchTest.Rules;
+using UnityEngine.Rendering.Universal;
 using Xunit;
 
 namespace DojinshiShop.ModsBase.IntegrationTests.Architecture.Sdk;
@@ -12,6 +13,20 @@ public sealed class SdkBoundaryTests
     private const string BaseDomainSdk = "DojinshiShop.ModsBase.Domain.Sdk";
     private const string BaseRuntimeSdk = "DojinshiShop.ModsBase.Runtime.Hosting.Sdk";
     private const string BaseRuntimeLod = "DojinshiShop.ModsBase.Runtime.Rendering.Lod";
+    private static readonly string[] ForbiddenLodDependencies =
+    [
+        "Hshop",
+        "DojinshiShop.ZeroDay",
+        "UnityEngine.Rendering.Universal",
+        "BepInEx",
+    ];
+    private static readonly string[] ForbiddenKernelDependencies =
+    [
+        "Hshop",
+        "DojinshiShop.ZeroDay",
+        "UnityEngine.Video",
+        "UnityEngine.Rendering.Universal",
+    ];
 
     [Fact]
     public void DomainSdkHasNoRuntimeGameOrLoaderDependencies()
@@ -49,24 +64,26 @@ public sealed class SdkBoundaryTests
             .That()
             .ResideInNamespaceStartingWith(BaseRuntimeLod)
             .ShouldNot()
-            .HaveDependencyOnAny(
-                "Hshop",
-                "DojinshiShop.ZeroDay",
-                "Unity.RenderPipelines.Universal",
-                "BepInEx"
-            )
+            .HaveDependencyOnAny(ForbiddenLodDependencies)
             .GetResult();
         var kernelResult = runtime
             .That()
             .ResideInNamespaceStartingWith(BaseRuntimeSdk)
             .ShouldNot()
-            .HaveDependencyOnAny(
-                "Hshop",
-                "DojinshiShop.ZeroDay",
-                "UnityEngine.Video",
-                "Unity.RenderPipelines.Universal"
-            )
+            .HaveDependencyOnAny(ForbiddenKernelDependencies)
             .GetResult();
+
+        using var runtimeMeta = AssemblyDefinition.ReadAssembly(
+            AssemblyDependencyTests.Output(AssemblyDependencyTests.BaseRuntime)
+        );
+        Assert.DoesNotContain(
+            runtimeMeta.MainModule.AssemblyReferences,
+            reference =>
+                reference.Name.StartsWith(
+                    "Unity.RenderPipelines.Universal",
+                    StringComparison.Ordinal
+                )
+        );
 
         Assert.True(lodResult.IsSuccessful, string.Join(", ", lodResult.FailingTypeNames ?? []));
         Assert.True(
@@ -120,13 +137,36 @@ public sealed class SdkBoundaryTests
     {
         var fixture = Types.FromFile(typeof(SdkBoundaryTests).Assembly.Location);
 
-        var result = fixture
+        var hshopResult = fixture
             .That()
             .ResideInNamespaceStartingWith("ArchitectureFixtures.Forbidden")
             .ShouldNot()
             .HaveDependencyOn("Hshop")
             .GetResult();
+        var lodUrpResult = fixture
+            .That()
+            .ResideInNamespaceStartingWith("ArchitectureFixtures.Forbidden")
+            .ShouldNot()
+            .HaveDependencyOnAny(ForbiddenLodDependencies)
+            .GetResult();
+        var kernelUrpResult = fixture
+            .That()
+            .ResideInNamespaceStartingWith("ArchitectureFixtures.Forbidden")
+            .ShouldNot()
+            .HaveDependencyOnAny(ForbiddenKernelDependencies)
+            .GetResult();
 
-        Assert.False(result.IsSuccessful);
+        Assert.Equal(
+            "UnityEngine.Rendering.Universal",
+            typeof(UniversalRenderPipelineAsset).Namespace
+        );
+        Assert.False(hshopResult.IsSuccessful);
+        Assert.False(lodUrpResult.IsSuccessful);
+        Assert.Contains("ArchitectureFixtures.Forbidden.UrpField", lodUrpResult.FailingTypeNames);
+        Assert.False(kernelUrpResult.IsSuccessful);
+        Assert.Contains(
+            "ArchitectureFixtures.Forbidden.UrpField",
+            kernelUrpResult.FailingTypeNames
+        );
     }
 }

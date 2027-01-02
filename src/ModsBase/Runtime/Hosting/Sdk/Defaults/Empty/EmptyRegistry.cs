@@ -1,7 +1,7 @@
-using System;
 using System.Collections.Generic;
 using DojinshiShop.ModsBase.Domain.Sdk;
 using DojinshiShop.ModsBase.Domain.Sdk.Registries;
+using DojinshiShop.ModsBase.Runtime.Hosting.Sdk.Registries;
 
 namespace DojinshiShop.ModsBase.Runtime.Hosting.Sdk.Defaults.Empty;
 
@@ -15,7 +15,7 @@ internal sealed class EmptyRegistry<TEntry> : IContentRegistry<TEntry>
 
     public bool IsFrozen => true;
 
-    public IReadOnlyList<NamespacedId> Ids => Array.Empty<NamespacedId>();
+    public IReadOnlyList<NamespacedId> Ids => FrozenListView<NamespacedId>.Empty;
 
     public bool TryGet(NamespacedId id, out TEntry entry)
     {

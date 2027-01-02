@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using BepInEx;
+using BepInEx.Configuration;
 using BepInEx.Logging;
 using DojinshiShop.ModsBase.Domain.Sdk;
 using DojinshiShop.ModsBase.Domain.Sdk.Events;
@@ -217,6 +219,112 @@ public sealed class ContextLifetimeTests
         Assert.Null(
             ModsBaseHost.VerifyPluginInfo(destroyedInfo, guid, trustedAssembly, liveInstance)
         );
+    }
+
+    [Fact]
+    public void RootSdkHostPublishesDefinedRegistriesWithZeroModules()
+    {
+        using var log = new ManualLogSource("root-registries");
+        using var cache = new TemporaryDirectory();
+        using var kernel = new SdkKernel(log, new Version(0, 1, 1), cache.Path);
+
+        var key = new RegistryKey<string>(new NamespacedId("org.root.mod", "items"));
+        var entryId = new NamespacedId("org.root.mod", "alpha");
+        var lateId = new NamespacedId("org.root.mod", "beta");
+
+        using var rootHost = new ModuleRegistry(
+            "org.root.mod",
+            log,
+            static () => { },
+            static () => { },
+            kernel,
+            ownsKernel: false,
+            trusted: false
+        );
+        using var peerHost = new ModuleRegistry(
+            "org.peer.mod",
+            log,
+            static () => { },
+            static () => { },
+            kernel,
+            ownsKernel: false,
+            trusted: false
+        );
+
+        ISdkHost sdkRoot = Assert.IsAssignableFrom<ISdkHost>(rootHost);
+        ISdkHost sdkPeer = Assert.IsAssignableFrom<ISdkHost>(peerHost);
+
+        IContentRegistry<string> staged = sdkRoot.Context.Registries.Define(key);
+        Assert.Equal(PortStatus.Ready, staged.Register(entryId, "A"));
+        Assert.False(staged.IsFrozen);
+
+        var config = new BepInExModConfig(
+            new ConfigFile(Path.Combine(cache.Path, "root.cfg"), saveOnInit: false)
+        );
+        sdkRoot.Register(config, []);
+
+        Assert.True(staged.IsFrozen);
+        Assert.Equal(1, staged.Count);
+        Assert.Equal(PortStatus.WrongPhase, staged.Register(lateId, "B"));
+        Assert.Throws<InvalidOperationException>(() =>
+            sdkRoot.Context.Registries.Define(
+                new RegistryKey<string>(new NamespacedId("org.root.mod", "late-cat"))
+            )
+        );
+
+        IRegistry<NamespacedId, string> rootRead = sdkRoot.Context.Registries.Read(key);
+        Assert.True(rootRead.IsFrozen);
+        Assert.Equal(1, rootRead.Count);
+        Assert.True(rootRead.TryGet(entryId, out string rootVal));
+        Assert.Equal("A", rootVal);
+
+        IRegistry<NamespacedId, string> peerRead = sdkPeer.Context.Registries.Read(key);
+        Assert.True(peerRead.IsFrozen);
+        Assert.Equal(1, peerRead.Count);
+        Assert.True(peerRead.TryGet(entryId, out string peerVal));
+        Assert.Equal("A", peerVal);
+    }
+
+    [Fact]
+    public void RootSdkHostRollsBackConflictingRegistriesOnRegister()
+    {
+        using var log = new ManualLogSource("root-registries-rollback");
+        using var cache = new TemporaryDirectory();
+        using var kernel = new SdkKernel(log, new Version(0, 1, 1), cache.Path);
+        var config = new BepInExModConfig(
+            new ConfigFile(Path.Combine(cache.Path, "rollback.cfg"), saveOnInit: false)
+        );
+
+        bool disconnected = false;
+        using var conflictingHost = new ModuleRegistry(
+            "org.conflict.mod",
+            log,
+            () => disconnected = true,
+            static () => { },
+            kernel,
+            ownsKernel: false,
+            trusted: false
+        );
+        using var peerHost = new ModuleRegistry(
+            "org.peer.mod",
+            log,
+            static () => { },
+            static () => { },
+            kernel,
+            ownsKernel: false,
+            trusted: false
+        );
+
+        var conflictKey = new RegistryKey<int>(new NamespacedId("org.conflict.mod", "dup"));
+        var dupId = new NamespacedId("org.conflict.mod", "same");
+        IContentRegistry<int> dupCatalog = conflictingHost.Context.Registries.Define(conflictKey);
+        Assert.Equal(PortStatus.Ready, dupCatalog.Register(dupId, 1));
+        Assert.Equal(PortStatus.Conflict, dupCatalog.Register(dupId, 2));
+
+        Assert.Throws<InvalidOperationException>(() => conflictingHost.Register(config, []));
+        Assert.True(disconnected);
+        Assert.Equal(0, peerHost.Context.Registries.Read(conflictKey).Count);
+        Assert.Equal(PortStatus.Stale, dupCatalog.Register(dupId, 3));
     }
 
     private static bool IsUnityNull(UnityEngine.Object value) => value == null;

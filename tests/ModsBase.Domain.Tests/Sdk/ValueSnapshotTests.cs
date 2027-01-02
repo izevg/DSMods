@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Collections.Generic;
 using System.Numerics;
 using DojinshiShop.ModsBase.Domain.Sdk;
@@ -95,6 +96,29 @@ public sealed class ValueSnapshotTests
         Assert.Single(changes.Upserts);
         Assert.Single(offerList.Offers);
         Assert.Equal(string.Empty, route.SiteAddress);
+    }
+
+    [Fact]
+    public void DtoSnapshotListsExposeIndependentSyncRootInsteadOfBackingArray()
+    {
+        var order = new TillOrder([1000, 5000]);
+        var emptyOrder = new TillOrder([]);
+
+        ICollection denominations = Assert.IsAssignableFrom<ICollection>(order.Denominations);
+        ICollection emptyDenominations = Assert.IsAssignableFrom<ICollection>(
+            emptyOrder.Denominations
+        );
+
+        Assert.NotNull(denominations.SyncRoot);
+        Assert.False(denominations.SyncRoot is int[]);
+        Assert.False(denominations.SyncRoot is IList);
+        Assert.False(denominations.SyncRoot is ICollection);
+        Assert.Equal([1000, 5000], order.Denominations);
+
+        Assert.NotNull(emptyDenominations.SyncRoot);
+        Assert.False(emptyDenominations.SyncRoot is int[]);
+        Assert.False(emptyDenominations.SyncRoot is IList);
+        Assert.Empty(emptyOrder.Denominations);
     }
 
     [Fact]

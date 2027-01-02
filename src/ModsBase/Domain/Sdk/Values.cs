@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.InteropServices;
@@ -12,7 +13,7 @@ internal static class SnapshotList
     {
         if (source is null || source.Count == 0)
         {
-            return Array.Empty<T>();
+            return ImmutableList<T>.Empty;
         }
 
         var copy = new T[source.Count];
@@ -21,7 +22,34 @@ internal static class SnapshotList
             copy[i] = source[i];
         }
 
-        return Array.AsReadOnly(copy);
+        return new ImmutableList<T>(copy);
+    }
+
+    private sealed class ImmutableList<T>(T[] items) : IReadOnlyList<T>, ICollection
+    {
+        internal static ImmutableList<T> Empty { get; } = new(Array.Empty<T>());
+
+        private readonly object _syncRoot = new();
+
+        public int Count => items.Length;
+
+        public T this[int index] => items[index];
+
+        bool ICollection.IsSynchronized => false;
+
+        object ICollection.SyncRoot => _syncRoot;
+
+        void ICollection.CopyTo(Array array, int index) => items.CopyTo(array, index);
+
+        public IEnumerator<T> GetEnumerator()
+        {
+            for (int i = 0; i < items.Length; i++)
+            {
+                yield return items[i];
+            }
+        }
+
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
     }
 }
 

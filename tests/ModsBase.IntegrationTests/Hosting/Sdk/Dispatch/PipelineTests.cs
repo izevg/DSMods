@@ -300,4 +300,66 @@ public sealed class PipelineTests
         Assert.Throws<InvalidOperationException>(() => escapedNext!(7));
         Assert.Equal(1, terminalCalls);
     }
+
+    [Fact]
+    public void CachedDecoratorViewIsInvalidatedWhenDefiningContextClosesAndEvenAfterRedefinition()
+    {
+        var registry = new PipelineRegistry(null);
+        var key = new PipelineKey<int, int>(new NamespacedId("org.owner", "pricing"));
+
+        bool owner1Open = true;
+        var owner1Scope = new TeardownScope();
+        IPipelineRegistry owner1 = registry.CreateScoped(
+            0,
+            "org.owner",
+            "m1",
+            owner1Scope,
+            () => owner1Open
+        );
+        owner1.Define(key, static x => x);
+
+        using var consumerScope = new TeardownScope();
+        IPipelineRegistry consumer = registry.CreateScoped(
+            1,
+            "org.consumer",
+            "c1",
+            consumerScope,
+            static () => true
+        );
+        IDecorators<int, int> staleView = consumer.For(key);
+
+        owner1Open = false;
+        owner1Scope.Dispose();
+
+        Assert.Equal(
+            PortStatus.Missing,
+            staleView.Add(EventPriority.Normal, static (x, next) => next(x) + 1)
+        );
+        Assert.Equal(
+            PortStatus.Missing,
+            consumer.For(key).Add(EventPriority.Normal, static (x, next) => next(x) + 1)
+        );
+
+        using var owner2Scope = new TeardownScope();
+        IPipelineRegistry owner2 = registry.CreateScoped(
+            2,
+            "org.owner",
+            "m2",
+            owner2Scope,
+            static () => true
+        );
+        IPipeline<int, int> replacement = owner2.Define(key, static x => x);
+
+        Assert.Equal(
+            PortStatus.Missing,
+            staleView.Add(EventPriority.Normal, static (x, next) => next(x) + 1)
+        );
+        Assert.Equal(42, replacement.Invoke(42));
+
+        Assert.Equal(
+            PortStatus.Ready,
+            consumer.For(key).Add(EventPriority.Normal, static (x, next) => next(x) + 1)
+        );
+        Assert.Equal(43, replacement.Invoke(42));
+    }
 }
