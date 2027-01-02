@@ -17,10 +17,16 @@ internal sealed class RouteSmoother(
     private int _anchor = -1;
     private int _candidate;
     private bool _tracing;
+    private bool _aborted;
     private RobotFloorGrid.SegmentTrace _trace;
 
     internal bool Step()
     {
+        if (_aborted)
+        {
+            return true;
+        }
+
         if (_parent >= 0)
         {
             _reverse.Add(grid.CellCentre(_parent % grid.Width, _parent / grid.Width));
@@ -54,6 +60,12 @@ internal sealed class RouteSmoother(
         if (grid.CanTraverseSegment(start, _reverse[_anchor]))
         {
             _reverse[_anchor] = start;
+        }
+        else if (!grid.HasUnobstructedSupportSegment(start, _reverse[_anchor]))
+        {
+            waypoints.Clear();
+            _aborted = true;
+            return;
         }
         else if (Vector2.DistanceSquared(start, _reverse[_anchor]) > 0.0004f)
         {

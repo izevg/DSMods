@@ -85,7 +85,6 @@ public sealed class RegisterWidthDispatchTests
         "FX_RegisterCounter_cash_tray",
         "FX_RegisterCounter_clerk_stand",
         "FX_RegisterCounter_bag_dispenser",
-        "RegisterBagStand",
         "FX_RegisterCounter_SneezeGuard",
     ];
 
@@ -181,6 +180,12 @@ public sealed class RegisterWidthDispatchTests
         }
 
         Assert.Equal(
+            -RegisterTabletopProfile.BagStandShiftMeters,
+            CounterRuntimeHarness.StubGetPosition(rig.Parts["RegisterBagStand"]).x,
+            precision: 4
+        );
+
+        Assert.Equal(
             new Vector3(0.225f, 0.9535f, -0.195f),
             CounterRuntimeHarness.StubGetPosition(rig.MatTransform)
         );
@@ -232,6 +237,70 @@ public sealed class RegisterWidthDispatchTests
                 Vector3.zero,
                 CounterRuntimeHarness.StubGetPosition(rig.Parts["FX_RegisterCounter_POS.001"])
             );
+            Assert.Equal(
+                Vector3.zero,
+                CounterRuntimeHarness.StubGetPosition(rig.Parts["RegisterBagStand"])
+            );
+        }
+        finally
+        {
+            InvokeRestoreAll();
+            RegisterCounterWidth.Enabled = saved;
+        }
+    }
+
+    [Fact]
+    public void LazilyCreatedRegisterBagStandShiftsOnceIdempotentlyClampsToEdgeAndRestores()
+    {
+        using var scene = new CounterRuntimeHarness();
+        using var folder = new TemporaryDirectory();
+        var config = new ConfigFile(Path.Combine(folder.Path, "counter-bag.cfg"), false);
+        ConfigEntry<bool>? saved = RegisterCounterWidth.Enabled;
+        RegisterCounterWidth.Enabled = config.Bind(
+            "CounterGoodsLayout",
+            "WidenRegisterCounter",
+            true
+        );
+        try
+        {
+            CounterRig rig = BuildShippingCounterRig(scene);
+            // Detach pre-built RegisterBagStand so Apply runs before BagStack creates it.
+            Transform prebuiltStand = rig.Parts["RegisterBagStand"];
+            scene.SetParent(prebuiltStand, null);
+
+            InvokeBeforeApply(rig.Unit);
+            InvokeAfterApply(rig.Unit, rig.Mat, __runOriginal: true);
+
+            // Create RegisterBagStand lazily after Apply at shipping bounds [+0.6208, +0.8185] (in -X = [-0.8185, -0.6208]).
+            (GameObject standGo, Transform stand) = scene.CreateGameObject(
+                new Vector3(-0.72f, 0.9535f, 0.23f)
+            );
+            scene.SetName(stand, "RegisterBagStand");
+            scene.SetParent(stand, rig.Unit);
+            scene.AddRenderer(
+                standGo,
+                FakeUnityObject.CreateLive<MeshRenderer>(),
+                new Bounds(Vector3.zero, new Vector3(0.1977f, 0.0567f, 0.1427f)),
+                enabled: true,
+                active: true
+            );
+
+            var ensure = CounterRuntimeHarness.GetCompiled<Action<Transform?>>(
+                typeof(RegisterCounterWidth),
+                nameof(RegisterCounterWidth.EnsureBagStandShifted),
+                [typeof(Transform)]
+            );
+            ensure(rig.Unit);
+            Vector3 shifted = CounterRuntimeHarness.StubGetPosition(stand);
+            Assert.Equal(-0.72f - RegisterTabletopProfile.BagStandShiftMeters, shifted.x, 4);
+
+            // Repeated EnsureBagStandShifted must be idempotent (zero double-shift).
+            ensure(rig.Unit);
+            Assert.Equal(shifted, CounterRuntimeHarness.StubGetPosition(stand));
+
+            // Restoring returns lazily shifted RegisterBagStand to its exact original position.
+            InvokeRestoreAll();
+            Assert.Equal(-0.72f, CounterRuntimeHarness.StubGetPosition(stand).x, 4);
         }
         finally
         {
@@ -701,6 +770,7 @@ public sealed class RegisterWidthDispatchTests
             string name in RightDirectChildren
                 .Concat(LeftDirectChildren)
                 .Concat(UnmovedDirectChildren)
+                .Concat([RegisterPeripheralLayout.BagStandName])
         )
         {
             (GameObject childGo, Transform child) = scene.CreateGameObject();

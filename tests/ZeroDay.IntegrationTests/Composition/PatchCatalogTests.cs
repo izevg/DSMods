@@ -61,7 +61,7 @@ public sealed class PatchCatalogTests
             entries.Select(entry => (entry.Owner, entry.Original, entry.Kind)).Distinct().Count()
         );
         Assert.Equal(7, modules.Count);
-        Assert.Equal("5A28E8F6C46953BAE656E6E2E4E882EE3DDA1EEB03103C15DDC5800320E1B250", digest);
+        Assert.Equal("5648A5F0DA7D23301C225ED4825E687F36E1D424B5CBE1A7F89A34B0CF1C7C53", digest);
         Assert.Equal(133, entries.Select(entry => entry.Original).Distinct().Count());
         Assert.Equal(
             143,

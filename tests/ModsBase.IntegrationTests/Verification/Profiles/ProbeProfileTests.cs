@@ -34,7 +34,7 @@ public sealed class ProbeProfileTests
             "unused",
             "test",
             "zero-day-release",
-            "f516a1617e258ec3be618829b0466b23638bf71eda1ed1e8882ce5900f395ffa"
+            "f6c6a85c51302e0f0308c974bdf6a2e8de130f1148841f8c7b8d87d76abdbed4"
         );
 
         var profile = ProbeProfile.Load(
@@ -55,7 +55,7 @@ public sealed class ProbeProfileTests
         Assert.Equal(143, suite.ownerMethodPairs);
         Assert.Equal(196, suite.registrations);
         Assert.Equal(
-            "5a28e8f6c46953bae656e6e2e4e882ee3dda1eeb03103c15ddc5800320e1b250",
+            "5648a5f0da7d23301c225ed4825e687f36e1d424b5cbe1a7f89a34b0cf1c7c53",
             suite.registrationSha256
         );
     }

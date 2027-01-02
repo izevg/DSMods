@@ -47,7 +47,7 @@ public static partial class RobotRoutePlanner
             : this(grid, buffer, start)
         {
             if (
-                !grid.TryFindNearestWalkable(start, startSnapRadius, out int x, out int y)
+                !grid.TryFindReachableWalkable(start, startSnapRadius, out int x, out int y)
                 || !grid.TryFindNearestWalkable(goal, goalSnapRadius, out _goalX, out _goalY)
             )
             {
@@ -80,7 +80,12 @@ public static partial class RobotRoutePlanner
             : this(grid, buffer, request.StartPlan)
         {
             if (
-                !grid.TryFindNearestWalkable(_start, request.StartSnapRadius, out int x, out int y)
+                !grid.TryFindReachableWalkable(
+                    _start,
+                    request.StartSnapRadius,
+                    out int x,
+                    out int y
+                )
                 || (onlyBlock < 0 && dirt.MaxMean < request.MinBlockDirt)
                 || dirt.BlockCount == 0
                 || onlyBlock >= dirt.BlockCount
@@ -144,7 +149,7 @@ public static partial class RobotRoutePlanner
                 {
                     if (_smoother.Step())
                     {
-                        _status = RouteStatus.Found;
+                        _status = _waypoints.Count > 0 ? RouteStatus.Found : RouteStatus.NoRoute;
                     }
                 }
                 else

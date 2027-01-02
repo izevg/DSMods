@@ -30,7 +30,7 @@ public static partial class RobotRoutePlanner
         routeDistance = 0f;
 
         if (
-            !grid.TryFindNearestWalkable(startPlan, startSnapRadius, out int scx, out int scy)
+            !grid.TryFindReachableWalkable(startPlan, startSnapRadius, out int scx, out int scy)
             || !grid.TryFindNearestWalkable(goalPlan, goalSnapRadius, out int gcx, out int gcy)
         )
         {

@@ -12,16 +12,25 @@ namespace DojinshiShop.ZeroDay.Contexts.NpcRobotAi;
 
 internal sealed class RobotObstacleIndex
 {
+    private const int AmortizedSweepCadenceFrames = 15;
+    private const int AmortizedSweepBatchSize = 4;
+
     private readonly Dictionary<Component, Entry> _entries = new();
     private readonly HashSet<Component> _dirtyOwners = new();
     private readonly HashSet<Component> _forceRecollectOwners = new();
     private readonly List<Entry> _ordered = new(96);
     private readonly List<Entry> _next = new(96);
     private readonly List<Collider> _colliders = new(32);
+    private readonly List<Collider> _nodeColliders = new(8);
     private readonly RackSpots _racks = new();
     private DepthGame? _depth;
     private int _frame = -1;
+    private int _lastSweepFrame = -1;
+    private int _sweepCursor;
     private int _navVersion = -1;
+    private int _fixtureCount = -1;
+    private int _doorCount = -1;
+    private int _boxCount = -1;
     private bool _dirty = true;
     private bool _recollectAll;
     private bool _forceRecollectAll;
@@ -29,6 +38,12 @@ internal sealed class RobotObstacleIndex
     internal int Version { get; private set; }
 
     internal int CollectionCount { get; private set; }
+
+    internal int ColliderVerifyCount { get; private set; }
+
+    internal int HierarchyWalkCount { get; private set; }
+
+    internal int StaticFixtureVisitCount { get; private set; }
 
     internal void MarkDirty(Component? owner, bool recollect)
     {
@@ -56,13 +71,24 @@ internal sealed class RobotObstacleIndex
         _next.Clear();
         _racks.Clear();
         _depth = null;
+        _frame = -1;
+        _lastSweepFrame = -1;
+        _sweepCursor = 0;
+        _fixtureCount = -1;
+        _doorCount = -1;
+        _boxCount = -1;
         _dirty = true;
         _recollectAll = false;
         _forceRecollectAll = false;
         Version++;
     }
 
-    internal void Verify(DepthGame depth, int frame, bool force = false)
+    internal void Verify(
+        DepthGame depth,
+        int frame,
+        bool force = false,
+        bool refreshDynamic = false
+    )
     {
         int navVersion = ShopNavMesh.Version;
         if (!ReferenceEquals(_depth, depth))
@@ -71,13 +97,39 @@ internal sealed class RobotObstacleIndex
             _depth = depth;
         }
 
-        if (!force && !_dirty && _frame == frame && _navVersion == navVersion)
+        if (!force && !refreshDynamic && !_dirty && _frame == frame && _navVersion == navVersion)
         {
             return;
         }
 
-        _racks.Verify();
-        bool changed = ReadOwners(depth, force) || _navVersion != navVersion;
+        bool navChanged = _navVersion != navVersion;
+        bool initialScan = _lastSweepFrame < 0;
+        bool fullScan =
+            force || navChanged || initialScan || _recollectAll || OwnerCountsChanged(depth);
+        bool changed = navChanged;
+        if (fullScan)
+        {
+            _racks.Verify();
+            bool checkColliders = force || navChanged || initialScan || _recollectAll;
+            changed |= ReadOwners(depth, checkColliders, verifyStaticColliders: checkColliders);
+            _sweepCursor = 0;
+            _lastSweepFrame = frame;
+        }
+        else
+        {
+            if (_racks.HasStructuralChange())
+            {
+                _racks.Verify();
+            }
+
+            changed |= VerifyDynamicAndLocalDirtyOwners(depth);
+            if (frame < _lastSweepFrame || frame - _lastSweepFrame >= AmortizedSweepCadenceFrames)
+            {
+                _lastSweepFrame = frame;
+                changed |= VerifyAmortizedStaticSlice(depth);
+            }
+        }
+
         _dirtyOwners.Clear();
         _forceRecollectOwners.Clear();
         _dirty = false;
@@ -92,26 +144,174 @@ internal sealed class RobotObstacleIndex
         }
     }
 
-    private bool ReadOwners(DepthGame depth, bool checkColliders)
+    private bool VerifyAmortizedStaticSlice(DepthGame depth)
     {
-        bool changed = false;
-        _next.Clear();
-        if (depth.fixtures?.all is { } fixtures)
+        if (depth.fixtures?.all is not { Count: > 0 } fixtures)
         {
-            foreach (DepthFixture fixture in fixtures)
+            return false;
+        }
+
+        if (_sweepCursor >= fixtures.Count)
+        {
+            _sweepCursor = 0;
+        }
+
+        bool changed = false;
+        int budget = Math.Min(AmortizedSweepBatchSize, fixtures.Count);
+        for (int i = 0; i < budget; i++)
+        {
+            DepthFixture fixture = fixtures[_sweepCursor];
+            _sweepCursor = (_sweepCursor + 1) % fixtures.Count;
+            if (fixture == null || _dirtyOwners.Contains(fixture))
             {
-                changed |= ReadOwner(depth, fixture, checkColliders);
+                continue;
+            }
+
+            if (!_entries.TryGetValue(fixture, out Entry? entry))
+            {
+                _racks.Verify();
+                _sweepCursor = 0;
+                return ReadOwners(depth, checkColliders: true, verifyStaticColliders: true)
+                    || changed;
+            }
+
+            StaticFixtureVisitCount++;
+            if (
+                entry.Verify(
+                    this,
+                    depth,
+                    specificDirty: false,
+                    globalDirty: false,
+                    forceRecollect: false,
+                    checkColliders: true,
+                    verifyStaticColliders: true
+                )
+            )
+            {
+                entry.Version++;
+                changed = true;
             }
         }
 
-        foreach (Door door in Door.Live)
+        return changed;
+    }
+
+    private bool OwnerCountsChanged(DepthGame depth)
+    {
+        int fixtures = depth.fixtures?.all?.Count ?? 0;
+        return fixtures != _fixtureCount
+            || Door.Live.Count != _doorCount
+            || StockBox.Live.Count != _boxCount;
+    }
+
+    private bool VerifyDynamicAndLocalDirtyOwners(DepthGame depth)
+    {
+        bool changed = false;
+        if (
+            !TryVerifySpecificDirtyOwners(depth, ref changed)
+            || !TryVerifyDynamicList(depth, Door.Live, ref changed)
+            || !TryVerifyDynamicList(depth, StockBox.Live, ref changed)
+        )
         {
-            changed |= ReadOwner(depth, door, checkColliders);
+            _racks.Verify();
+            return ReadOwners(depth, checkColliders: true, verifyStaticColliders: true) || changed;
         }
 
-        foreach (StockBox box in StockBox.Live)
+        return changed;
+    }
+
+    private bool TryVerifySpecificDirtyOwners(DepthGame depth, ref bool changed)
+    {
+        foreach (Component owner in _dirtyOwners)
         {
-            changed |= ReadOwner(depth, box, checkColliders);
+            if (owner == null)
+            {
+                return false;
+            }
+
+            if (!_entries.TryGetValue(owner, out Entry? entry))
+            {
+                return false;
+            }
+
+            if (
+                entry.Verify(
+                    this,
+                    depth,
+                    specificDirty: true,
+                    globalDirty: false,
+                    forceRecollect: _forceRecollectOwners.Contains(owner),
+                    checkColliders: false,
+                    verifyStaticColliders: true
+                )
+            )
+            {
+                entry.Version++;
+                changed = true;
+            }
+        }
+
+        return true;
+    }
+
+    private bool TryVerifyDynamicList<T>(DepthGame depth, IReadOnlyList<T> owners, ref bool changed)
+        where T : Component
+    {
+        for (int i = 0; i < owners.Count; i++)
+        {
+            T owner = owners[i];
+            if (owner == null)
+            {
+                continue;
+            }
+
+            if (_dirtyOwners.Contains(owner))
+            {
+                continue;
+            }
+
+            if (!_entries.TryGetValue(owner, out Entry? entry))
+            {
+                return false;
+            }
+
+            if (entry.VerifyDynamic(this, depth))
+            {
+                entry.Version++;
+                changed = true;
+            }
+        }
+
+        return true;
+    }
+
+    private bool ReadOwners(DepthGame depth, bool checkColliders, bool verifyStaticColliders)
+    {
+        bool changed = false;
+        _next.Clear();
+        int fixtureCount = 0;
+        if (depth.fixtures?.all is { } fixtures)
+        {
+            fixtureCount = fixtures.Count;
+            for (int i = 0; i < fixtures.Count; i++)
+            {
+                DepthFixture fixture = fixtures[i];
+                StaticFixtureVisitCount++;
+                changed |= ReadOwner(depth, fixture, checkColliders, verifyStaticColliders);
+            }
+        }
+
+        _fixtureCount = fixtureCount;
+        _doorCount = Door.Live.Count;
+        for (int i = 0; i < Door.Live.Count; i++)
+        {
+            changed |= ReadOwner(depth, Door.Live[i], checkColliders, verifyStaticColliders);
+        }
+
+        _boxCount = StockBox.Live.Count;
+        for (int i = 0; i < StockBox.Live.Count; i++)
+        {
+            changed |= ReadOwner(depth, StockBox.Live[i], checkColliders, verifyStaticColliders);
         }
 
         for (int i = 0; i < _ordered.Count; i++)
@@ -136,7 +336,12 @@ internal sealed class RobotObstacleIndex
         return changed;
     }
 
-    private bool ReadOwner(DepthGame depth, Component owner, bool checkColliders)
+    private bool ReadOwner(
+        DepthGame depth,
+        Component owner,
+        bool checkColliders,
+        bool verifyStaticColliders
+    )
     {
         if (owner == null)
         {
@@ -155,9 +360,11 @@ internal sealed class RobotObstacleIndex
         bool changed = entry.Verify(
             this,
             depth,
-            _recollectAll || _dirtyOwners.Contains(owner),
+            _dirtyOwners.Contains(owner),
+            _recollectAll,
             _forceRecollectAll || _forceRecollectOwners.Contains(owner),
-            checkColliders
+            checkColliders,
+            verifyStaticColliders
         );
         if (changed)
         {
@@ -179,7 +386,8 @@ internal sealed class RobotObstacleIndex
         }
         else
         {
-            entry.Owner.GetComponentsInChildren(includeInactive: true, _colliders);
+            HierarchyWalkCount++;
+            CollectStructuralColliders(entry.Owner.transform, entry.Owner);
         }
 
         if (onlyIfChanged && entry.MatchesColliders(_colliders))
@@ -193,6 +401,44 @@ internal sealed class RobotObstacleIndex
         _colliders.Clear();
         return true;
     }
+
+    private void CollectStructuralColliders(Transform? node, Component owner)
+    {
+        if (node == null)
+        {
+            return;
+        }
+
+        bool isRoot = ReferenceEquals(node, owner.transform);
+        if (!isRoot && IsExcludedSubtree(node, owner))
+        {
+            return;
+        }
+
+        _nodeColliders.Clear();
+        node.GetComponents(_nodeColliders);
+        for (int i = 0; i < _nodeColliders.Count; i++)
+        {
+            Collider collider = _nodeColliders[i];
+            if (collider != null)
+            {
+                _colliders.Add(collider);
+            }
+        }
+
+        int childCount = node.childCount;
+        for (int i = 0; i < childCount; i++)
+        {
+            CollectStructuralColliders(node.GetChild(i), owner);
+        }
+    }
+
+    private static bool IsExcludedSubtree(Transform node, Component owner) =>
+        node.GetComponent<ShelfItem>() != null
+        || node.GetComponent<Product>() != null
+        || node.GetComponent<StockBatchRoot>() != null
+        || node.GetComponent<RobotVac>() != null
+        || (node.GetComponent<StockBox>() is { } box && !ReferenceEquals(box, owner));
 
     internal sealed class Publication
     {
@@ -351,20 +597,71 @@ internal sealed class RobotObstacleIndex
         internal bool Seen { get; set; }
         internal int Version { get; set; }
 
+        internal bool VerifyDynamic(RobotObstacleIndex index, DepthGame depth)
+        {
+            OwnerPose pose = ReadPose();
+            bool poseChanged = pose != _pose;
+            bool swingingDoor = Owner is Door && (pose.Flags & 4) != 0;
+            bool racksChanged = Owner is StockBox && _rackVersion != index._racks.Version;
+            if (!poseChanged && !swingingDoor && !racksChanged && !_needsRecollect && _collected)
+            {
+                return false;
+            }
+
+            return VerifyCore(
+                index,
+                depth,
+                pose,
+                poseChanged,
+                specificDirty: false,
+                globalDirty: false,
+                forceRecollect: false,
+                checkColliders: false,
+                verifyStaticColliders: true
+            );
+        }
+
         internal bool Verify(
             RobotObstacleIndex index,
             DepthGame depth,
-            bool dirty,
+            bool specificDirty,
+            bool globalDirty,
             bool forceRecollect,
-            bool checkColliders
+            bool checkColliders,
+            bool verifyStaticColliders
         )
         {
             OwnerPose pose = ReadPose();
             bool poseChanged = pose != _pose;
+            return VerifyCore(
+                index,
+                depth,
+                pose,
+                poseChanged,
+                specificDirty,
+                globalDirty,
+                forceRecollect,
+                checkColliders,
+                verifyStaticColliders
+            );
+        }
+
+        private bool VerifyCore(
+            RobotObstacleIndex index,
+            DepthGame depth,
+            OwnerPose pose,
+            bool poseChanged,
+            bool specificDirty,
+            bool globalDirty,
+            bool forceRecollect,
+            bool checkColliders,
+            bool verifyStaticColliders
+        )
+        {
             bool replaced =
                 !ReferenceEquals(_pose.Unit, pose.Unit) || !ReferenceEquals(_pose.Def, pose.Def);
             bool treeChanged = !_collected || replaced || !TreeMatches();
-            if (dirty)
+            if (specificDirty)
             {
                 _needsRecollect = true;
             }
@@ -380,14 +677,15 @@ internal sealed class RobotObstacleIndex
             bool recollect =
                 treeChanged
                 || (_needsRecollect && (pose.Active || forceRecollect))
+                || (globalDirty && forceRecollect)
                 || (_unknownFixture && pose.Active);
             bool recollected = false;
             if (recollect)
             {
                 _needsRecollect = false;
-                recollected = index.Collect(this);
+                recollected = index.Collect(this, onlyIfChanged: !treeChanged && !forceRecollect);
             }
-            else if (checkColliders && pose.Active)
+            else if ((checkColliders || globalDirty) && pose.Active)
             {
                 recollected = index.Collect(this, onlyIfChanged: true);
             }
@@ -397,17 +695,35 @@ internal sealed class RobotObstacleIndex
                 pose = pose with { Unit = door.leaf };
             }
 
-            bool eligible =
-                pose.Active && Eligible(index, pose, poseChanged || dirty || treeChanged);
+            bool ownerChanged = poseChanged || specificDirty || globalDirty || treeChanged;
+            bool eligible = pose.Active && Eligible(index, pose, ownerChanged);
             _pose = pose;
             bool changed = poseChanged || eligible != _eligible || recollected;
             _eligible = eligible;
-            if (eligible)
+            if (
+                eligible
+                && (
+                    Owner is not DepthFixture
+                    || poseChanged
+                    || recollected
+                    || specificDirty
+                    || verifyStaticColliders
+                )
+            )
             {
-                foreach (ColliderEntry collider in _solids)
-                {
-                    changed |= collider.Verify();
-                }
+                changed |= VerifyColliders(index);
+            }
+
+            return changed;
+        }
+
+        private bool VerifyColliders(RobotObstacleIndex index)
+        {
+            bool changed = false;
+            foreach (ColliderEntry collider in _solids)
+            {
+                index.ColliderVerifyCount++;
+                changed |= collider.Verify();
             }
 
             return changed;
@@ -452,6 +768,7 @@ internal sealed class RobotObstacleIndex
                     fixture.Pose,
                     root.parent,
                     root.position,
+                    root.rotation,
                     0
                 ),
                 Door door => new(
@@ -462,6 +779,7 @@ internal sealed class RobotObstacleIndex
                     default,
                     root.parent,
                     root.position,
+                    root.rotation,
                     (door.IsOpen ? 1 : 0) | (door.locked ? 2 : 0) | (door.Swinging ? 4 : 0)
                 ),
                 StockBox box => new(
@@ -472,10 +790,17 @@ internal sealed class RobotObstacleIndex
                     default,
                     root.parent,
                     root.position,
-                    box.IsHeld || RobotFloorOverlay.ExcludedLayer(box.gameObject.layer) ? 1 : 0
+                    root.rotation,
+                    IsBoxHeld(box) || RobotFloorOverlay.ExcludedLayer(box.gameObject.layer) ? 1 : 0
                 ),
                 _ => default,
             };
+        }
+
+        private static bool IsBoxHeld(StockBox box)
+        {
+            Carryable? carry = box.GetComponent<Carryable>();
+            return carry != null && carry.IsHeld;
         }
 
         private bool Eligible(RobotObstacleIndex index, OwnerPose pose, bool ownerChanged)
@@ -531,11 +856,11 @@ internal sealed class RobotObstacleIndex
             _nodes.Clear();
             _solids.Clear();
             Transform root = Owner.transform;
-            CollectTree(root);
+            _nodes.Add(new Node(root, root.parent));
 
             for (Transform parent = root.parent; parent != null; parent = parent.parent)
             {
-                _nodes.Add(new Node(parent, parent.parent, -1));
+                _nodes.Add(new Node(parent, parent.parent));
             }
 
             foreach (Collider collider in colliders)
@@ -543,10 +868,7 @@ internal sealed class RobotObstacleIndex
                 if (collider != null)
                 {
                     _solids.Add(new ColliderEntry(collider, Owner));
-                    if (Owner is Door)
-                    {
-                        AddDoorLeafParents(collider.transform, root);
-                    }
+                    AddColliderAncestors(collider.transform, root);
                 }
             }
 
@@ -555,7 +877,7 @@ internal sealed class RobotObstacleIndex
             _collected = true;
         }
 
-        private void AddDoorLeafParents(Transform leaf, Transform root)
+        private void AddColliderAncestors(Transform leaf, Transform root)
         {
             for (
                 Transform node = leaf;
@@ -563,18 +885,24 @@ internal sealed class RobotObstacleIndex
                 node = node.parent
             )
             {
-                _nodes.Add(new Node(node, node.parent, -1));
+                if (!ContainsNode(node))
+                {
+                    _nodes.Add(new Node(node, node.parent));
+                }
             }
         }
 
-        private void CollectTree(Transform root)
+        private bool ContainsNode(Transform target)
         {
-            int count = root.childCount;
-            _nodes.Add(new Node(root, root.parent, count));
-            for (int i = 0; i < count; i++)
+            for (int i = 0; i < _nodes.Count; i++)
             {
-                CollectTree(root.GetChild(i));
+                if (ReferenceEquals(_nodes[i].Transform, target))
+                {
+                    return true;
+                }
             }
+
+            return false;
         }
 
         internal void AppendTo(List<IndexedObstacle> result, string level, float floorY)
@@ -686,6 +1014,7 @@ internal sealed class RobotObstacleIndex
     {
         private readonly List<RackSpot> _verified = new(48);
         private readonly List<RackSpot> _current = new(48);
+        private readonly List<RackHeader> _racks = new(16);
 
         internal int Version { get; private set; }
 
@@ -693,21 +1022,90 @@ internal sealed class RobotObstacleIndex
         {
             _verified.Clear();
             _current.Clear();
+            _racks.Clear();
             Version++;
+        }
+
+        internal bool HasStructuralChange()
+        {
+            if (StorageRack.All.Count != _racks.Count)
+            {
+                return true;
+            }
+
+            int spotIndex = 0;
+            for (int i = 0; i < StorageRack.All.Count; i++)
+            {
+                StorageRack rack = StorageRack.All[i];
+                RackHeader previous = _racks[i];
+                bool active = rack != null && rack.gameObject.activeInHierarchy;
+                if (
+                    !ReferenceEquals(rack, previous.Rack)
+                    || active != previous.Active
+                    || (active && rack!.transform.localToWorldMatrix != previous.Matrix)
+                )
+                {
+                    return true;
+                }
+
+                if (!active)
+                {
+                    continue;
+                }
+
+                int count = rack!.spots.Count;
+                if (count != previous.SpotCount)
+                {
+                    return true;
+                }
+
+                for (int s = 0; s < count; s++)
+                {
+                    Transform spot = rack.spots[s];
+                    if (spot == null)
+                    {
+                        continue;
+                    }
+
+                    if (
+                        spotIndex >= _verified.Count
+                        || !ReferenceEquals(_verified[spotIndex].Transform, spot)
+                    )
+                    {
+                        return true;
+                    }
+
+                    spotIndex++;
+                }
+            }
+
+            return spotIndex != _verified.Count;
         }
 
         internal void Verify()
         {
             _current.Clear();
-            foreach (StorageRack rack in StorageRack.All)
+            _racks.Clear();
+            for (int i = 0; i < StorageRack.All.Count; i++)
             {
-                if (rack == null || !rack.gameObject.activeInHierarchy)
+                StorageRack rack = StorageRack.All[i];
+                bool active = rack != null && rack.gameObject.activeInHierarchy;
+                _racks.Add(
+                    new RackHeader(
+                        rack,
+                        active,
+                        active ? rack!.transform.localToWorldMatrix : default,
+                        active ? rack!.spots.Count : 0
+                    )
+                );
+                if (!active)
                 {
                     continue;
                 }
 
-                foreach (Transform spot in rack.spots)
+                for (int s = 0; s < rack!.spots.Count; s++)
                 {
+                    Transform spot = rack.spots[s];
                     if (spot != null)
                     {
                         _current.Add(new RackSpot(rack, spot, spot.localToWorldMatrix));
@@ -738,6 +1136,14 @@ internal sealed class RobotObstacleIndex
     }
 
     [StructLayout(LayoutKind.Auto)]
+    private readonly record struct RackHeader(
+        StorageRack? Rack,
+        bool Active,
+        Matrix4x4 Matrix,
+        int SpotCount
+    );
+
+    [StructLayout(LayoutKind.Auto)]
     private readonly record struct RackSpot(
         StorageRack Rack,
         Transform Transform,
@@ -745,12 +1151,9 @@ internal sealed class RobotObstacleIndex
     );
 
     [StructLayout(LayoutKind.Auto)]
-    private readonly record struct Node(Transform Transform, Transform? Parent, int ChildCount)
+    private readonly record struct Node(Transform Transform, Transform? Parent)
     {
-        internal bool Matches() =>
-            Transform != null
-            && ReferenceEquals(Parent, Transform.parent)
-            && (ChildCount < 0 || ChildCount == Transform.childCount);
+        internal bool Matches() => Transform != null && ReferenceEquals(Parent, Transform.parent);
     }
 
     [StructLayout(LayoutKind.Auto)]
@@ -765,6 +1168,7 @@ internal sealed class RobotObstacleIndex
         PlanPose Pose,
         Transform? Parent,
         Vector3 Position,
+        Quaternion Rotation,
         int Flags
     );
 

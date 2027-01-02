@@ -36,7 +36,7 @@ internal static partial class RobotFloorMap
             return;
         }
 
-        owner.Obstacles.Verify(depth, frame, force: forceRebuild || refreshDynamic);
+        owner.Obstacles.Verify(depth, frame, force: forceRebuild, refreshDynamic: refreshDynamic);
         cache.Overlay.Refresh(owner.Obstacles, cache.Grid, level, forceRebuild);
     }
 

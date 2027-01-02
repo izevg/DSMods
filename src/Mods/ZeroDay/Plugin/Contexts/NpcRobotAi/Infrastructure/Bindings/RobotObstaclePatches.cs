@@ -19,18 +19,18 @@ internal static class RobotObstaclePatches
         Patch(plan, typeof(DepthGame), nameof(DepthGame.MoveFixture));
         Patch(plan, typeof(Door), "OnEnable");
         Patch(plan, typeof(Door), "OnDisable");
-        Patch(plan, typeof(Door), nameof(Door.Toggle));
-        Patch(plan, typeof(Door), nameof(Door.Snap));
+        Patch(plan, typeof(Door), nameof(Door.Toggle), nameof(AfterDoorChange));
+        Patch(plan, typeof(Door), nameof(Door.Snap), nameof(AfterDoorChange));
         Patch(plan, typeof(StorageRack), "OnEnable");
         Patch(plan, typeof(StorageRack), "OnDisable");
         Patch(plan, typeof(StorageRack), nameof(StorageRack.Store));
         Patch(plan, typeof(StockBox), "OnEnable");
         Patch(plan, typeof(StockBox), "OnDisable");
         Patch(plan, typeof(StockBox), nameof(StockBox.RefreshVisual), nameof(AfterBoxVisual));
-        Patch(plan, typeof(Carryable), nameof(Carryable.Pickup));
-        Patch(plan, typeof(Carryable), nameof(Carryable.Drop));
-        Patch(plan, typeof(Carryable), nameof(Carryable.PutDown));
-        Patch(plan, typeof(Carryable), nameof(Carryable.PlaceAt));
+        Patch(plan, typeof(Carryable), nameof(Carryable.Pickup), nameof(AfterCarryableChange));
+        Patch(plan, typeof(Carryable), nameof(Carryable.Drop), nameof(AfterCarryableChange));
+        Patch(plan, typeof(Carryable), nameof(Carryable.PutDown), nameof(AfterCarryableChange));
+        Patch(plan, typeof(Carryable), nameof(Carryable.PlaceAt), nameof(AfterCarryableChange));
     }
 
     private static void Patch(
@@ -49,6 +49,30 @@ internal static class RobotObstaclePatches
         if (__runOriginal && NpcRobotAiModule.CanPatch)
         {
             RobotFloorMap.MarkObstacleDirty();
+            ObstacleEvents.NotifyDirty(recollect: false);
+        }
+    }
+
+    internal static void AfterDoorChange(Door __instance, bool __runOriginal)
+    {
+        if (__runOriginal && NpcRobotAiModule.CanPatch && __instance != null)
+        {
+            RobotFloorMap.MarkObstacleDirty(__instance, recollect: false);
+            ObstacleEvents.NotifyDirty(recollect: false);
+        }
+    }
+
+    internal static void AfterCarryableChange(Carryable __instance, bool __runOriginal)
+    {
+        if (!__runOriginal || !NpcRobotAiModule.CanPatch || __instance == null)
+        {
+            return;
+        }
+
+        StockBox? box = __instance.GetComponent<StockBox>();
+        if (box != null)
+        {
+            RobotFloorMap.MarkObstacleDirty(box, recollect: false);
             ObstacleEvents.NotifyDirty(recollect: false);
         }
     }

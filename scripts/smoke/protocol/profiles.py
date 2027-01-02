@@ -6,7 +6,7 @@ from pathlib import Path
 PROFILE_DIR = Path(__file__).resolve().parents[1] / "profiles"
 PINS = {
     "modsbase-boot": "857c3db3065d1ba7f9d9f87dd0056d9eeb7321b04d76caa88a562f76a4ef6fb2",
-    "zero-day-release": "f516a1617e258ec3be618829b0466b23638bf71eda1ed1e8882ce5900f395ffa",
+    "zero-day-release": "f6c6a85c51302e0f0308c974bdf6a2e8de130f1148841f8c7b8d87d76abdbed4",
 }
 RUN_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}", re.ASCII)
 

@@ -14,11 +14,15 @@ namespace DojinshiShop.ZeroDay.Contexts.VisualRendering;
 
 internal static class LocalLightBudget
 {
+    private const float ExteriorOcclusionHoldSeconds = 0.35f;
+
     private static readonly Dictionary<UniversalAdditionalLightData, ShadowTierHistory> s_tiers =
     [];
     private static Camera? s_camera;
     private static Vector3 s_previousPosition;
     private static Vector3 s_previousForward;
+    private static bool s_previousBoundaryVisible = true;
+    private static float s_exteriorOccludedSince = -1f;
 
     internal static IEnumerable<CodeInstruction> Transpile(IEnumerable<CodeInstruction> code) =>
         PatchInstructions.Rewrite(
@@ -195,8 +199,10 @@ internal static class LocalLightBudget
 
         Transform pose = camera.transform;
         Vector3 eye = pose.position;
+        PortalView portals = WorldRenderScope.EvaluatePortals(eye);
         if (
             camera == s_camera
+            && portals.Boundary == s_previousBoundaryVisible
             && (s_previousPosition - eye).sqrMagnitude <= 0.25f
             && Vector3.Dot(s_previousForward, pose.forward) >= 0.965f
         )
@@ -208,7 +214,7 @@ internal static class LocalLightBudget
         budget.Lights(camera, eye, HsRenderBudget.ShadowFocus(pose), budget.budgetClock);
     }
 
-    private static void FilterRanked(HsRenderBudget budget, Camera camera, Vector3 eye)
+    internal static void FilterRanked(HsRenderBudget budget, Camera camera, Vector3 eye)
     {
         if (!FilterSupported || !HsRenderBudget.Enabled || !WorldRenderScope.IsWorldCamera(camera))
         {
@@ -216,17 +222,26 @@ internal static class LocalLightBudget
         }
 
         WorldRenderScope.ReadFrustum(camera);
+        PortalView portals = WorldRenderScope.EvaluatePortals(eye);
+        bool excludeExterior = ShouldExcludeExteriorLights(portals, budget.budgetClock);
         Vector3 forward = camera.transform.forward;
         float movement = camera == s_camera ? Vector3.Distance(s_previousPosition, eye) : 0f;
         float turn = camera == s_camera ? Vector3.Distance(s_previousForward, forward) : 0f;
         s_camera = camera;
         s_previousPosition = eye;
         s_previousForward = forward;
+        s_previousBoundaryVisible = portals.Boundary;
         for (int i = budget.ranked.Count - 1; i >= 0; i--)
         {
             Light light = budget.lights[budget.ranked[i].i].l;
-            if (light.type is not (LightType.Spot or LightType.Point))
+            if (light == null || light.type is not (LightType.Spot or LightType.Point))
             {
+                continue;
+            }
+
+            if (excludeExterior && IsExteriorLight(light))
+            {
+                budget.ranked.RemoveAt(i);
                 continue;
             }
 
@@ -252,6 +267,50 @@ internal static class LocalLightBudget
             }
         }
     }
+
+    private static bool ShouldExcludeExteriorLights(PortalView portals, float now)
+    {
+        if (!IndoorBudgetLease.Active || portals.Street || portals.Boundary)
+        {
+            s_exteriorOccludedSince = -1f;
+            return false;
+        }
+
+        if (s_exteriorOccludedSince < 0f || now < s_exteriorOccludedSince)
+        {
+            s_exteriorOccludedSince = now;
+            return false;
+        }
+
+        return now - s_exteriorOccludedSince >= ExteriorOcclusionHoldSeconds;
+    }
+
+    internal static bool IsExteriorLight(Light light) =>
+        light != null && HasExteriorAncestor(light.transform);
+
+    private static bool HasExteriorAncestor(Transform? current)
+    {
+        while (current != null)
+        {
+            if (IsExteriorGroupName(current.name))
+            {
+                return true;
+            }
+
+            current = current.parent;
+        }
+
+        return false;
+    }
+
+    private static bool IsExteriorGroupName(string? name) =>
+        string.Equals(name, "Exterior", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(name, "AlleyLights", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(name, "ShopSpills", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(name, "world_exterior", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(name, "world_street", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(name, "StreetProps", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(name, "StreetBuildings", StringComparison.OrdinalIgnoreCase);
 
     internal static int AllocateTiers(
         HsRenderBudget budget,
@@ -445,5 +504,7 @@ internal static class LocalLightBudget
     {
         s_camera = null;
         s_tiers.Clear();
+        s_previousBoundaryVisible = true;
+        s_exteriorOccludedSince = -1f;
     }
 }

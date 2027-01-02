@@ -27,6 +27,17 @@ public static partial class RobotRoutePlanner
         }
 
         raw.Reverse();
+        SmoothRawPath(grid, startPlan, goalPlan, raw, outputWaypoints);
+    }
+
+    private static void SmoothRawPath(
+        RobotFloorGrid grid,
+        Vector2 startPlan,
+        Vector2 goalPlan,
+        List<Vector2> raw,
+        IList<Vector2> outputWaypoints
+    )
+    {
         if (raw.Count == 0)
         {
             outputWaypoints.Add(goalPlan);
@@ -36,6 +47,11 @@ public static partial class RobotRoutePlanner
         if (grid.CanTraverseSegment(startPlan, raw[0]))
         {
             raw[0] = startPlan;
+        }
+        else if (!grid.HasUnobstructedSupportSegment(startPlan, raw[0]))
+        {
+            outputWaypoints.Clear();
+            return;
         }
         else if (Vector2.DistanceSquared(startPlan, raw[0]) > 0.0004f)
         {

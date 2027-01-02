@@ -238,6 +238,18 @@ public sealed class MeshSliceStretcherTests
     }
 
     [Fact]
+    public void AllThreeCounterBridgeSeamsHaveExactC0UvContinuity()
+    {
+        MeshSliceData source = BuildShippingCounterBody();
+
+        MeshSliceData stretched = StretchShipping(source);
+
+        AssertBridgeSeamC0Continuity(stretched, -0.9354f, -0.9150f, MapShippingU(-0.755f));
+        AssertBridgeSeamC0Continuity(stretched, -0.5400f, -0.2350f, MapShippingU(-0.380f));
+        AssertBridgeSeamC0Continuity(stretched, 0.9350f, 0.9704f, MapShippingU(0.790f));
+    }
+
+    [Fact]
     public void DeepMultiSegmentTabletopAndGrommetUnionFindValidatesWithoutCollectionMutation()
     {
         MeshSliceData source = BuildShippingCounterBody(subdivideAtMiddleSlicePlane: true);
@@ -455,6 +467,60 @@ public sealed class MeshSliceStretcherTests
         );
     }
 
+    private static void AssertBridgeSeamC0Continuity(
+        MeshSliceData mesh,
+        float bridgeMinX,
+        float bridgeMaxX,
+        float expectedCutU
+    )
+    {
+        ReadOnlySpan<int> tris = mesh.SubmeshTriangles(0);
+        ReadOnlySpan<Vector3> pos = mesh.Positions;
+        ReadOnlySpan<Vector4> uv0 = mesh.UvChannels[0].Values;
+        int leftSeamVerts = 0;
+        int rightSeamVerts = 0;
+        float maxMidDelta = 0f;
+        for (int i = 0; i < tris.Length; i += 3)
+        {
+            Vector3 a = pos[tris[i]];
+            Vector3 b = pos[tris[i + 1]];
+            Vector3 c = pos[tris[i + 2]];
+            float triMinX = MathF.Min(a.X, MathF.Min(b.X, c.X));
+            float triMaxX = MathF.Max(a.X, MathF.Max(b.X, c.X));
+            if (triMinX < bridgeMinX - 1e-4f || triMaxX > bridgeMaxX + 1e-4f)
+            {
+                continue;
+            }
+
+            for (int k = 0; k < 3; k++)
+            {
+                float x = pos[tris[i + k]].X;
+                float u = uv0[tris[i + k]].X;
+                if (MathF.Abs(x - bridgeMinX) < 1e-4f)
+                {
+                    leftSeamVerts++;
+                    Assert.Equal(expectedCutU, u, precision: 5);
+                }
+                else if (MathF.Abs(x - bridgeMaxX) < 1e-4f)
+                {
+                    rightSeamVerts++;
+                    Assert.Equal(expectedCutU, u, precision: 5);
+                }
+                else
+                {
+                    maxMidDelta = MathF.Max(maxMidDelta, MathF.Abs(u - expectedCutU));
+                }
+            }
+        }
+
+        Assert.True(leftSeamVerts > 0, $"No left seam vertices at x={bridgeMinX:F4}.");
+        Assert.True(rightSeamVerts > 0, $"No right seam vertices at x={bridgeMaxX:F4}.");
+        Assert.True(
+            maxMidDelta > 1e-4f,
+            $"Bridge [{bridgeMinX:F4}, {bridgeMaxX:F4}] midpoint UVs collapsed to cut UV."
+        );
+    }
+
     private static void AssertSubMicronBevelBridgesPresent(
         MeshSliceData mesh,
         int expectedBevelStrips
@@ -463,10 +529,10 @@ public sealed class MeshSliceStretcherTests
         ReadOnlySpan<int> tris = mesh.SubmeshTriangles(0);
         ReadOnlySpan<Vector3> pos = mesh.Positions;
         // Verify every single 0.865 µm bevel strip (rows 0..expectedBevelStrips-1) is bridged
-        // across all three gaps: [-0.9354, -0.9150], [-0.5400, -0.2350], and [0.9350, 0.9704].
-        var bridgedRowsGap0 = new HashSet<int>();
-        var bridgedRowsGap1 = new HashSet<int>();
-        var bridgedRowsGap2 = new HashSet<int>();
+        // watertightly across all three gaps: [-0.9354, -0.9150], [-0.5400, -0.2350], and [0.9350, 0.9704].
+        var gap0Span = new Dictionary<int, (float Min, float Max)>();
+        var gap1Span = new Dictionary<int, (float Min, float Max)>();
+        var gap2Span = new Dictionary<int, (float Min, float Max)>();
         for (int i = 0; i < tris.Length; i += 3)
         {
             Vector3 a = pos[tris[i]];
@@ -491,21 +557,49 @@ public sealed class MeshSliceStretcherTests
 
             if (triMinX >= -0.9355f && triMaxX <= -0.9149f)
             {
-                bridgedRowsGap0.Add(row);
+                AccumulateRowSpan(gap0Span, row, triMinX, triMaxX);
             }
             else if (triMinX >= -0.5401f && triMaxX <= -0.2349f)
             {
-                bridgedRowsGap1.Add(row);
+                AccumulateRowSpan(gap1Span, row, triMinX, triMaxX);
             }
-            else if (triMinX >= 0.9349f && triMaxX <= 0.9705f && triMaxX - triMinX >= 0.035f)
+            else if (triMinX >= 0.9349f && triMaxX <= 0.9705f)
             {
-                bridgedRowsGap2.Add(row);
+                AccumulateRowSpan(gap2Span, row, triMinX, triMaxX);
             }
         }
 
-        Assert.Equal(expectedBevelStrips, bridgedRowsGap0.Count);
-        Assert.Equal(expectedBevelStrips, bridgedRowsGap1.Count);
-        Assert.Equal(expectedBevelStrips, bridgedRowsGap2.Count);
+        AssertAllBevelRowsSpanGap(gap0Span, expectedBevelStrips, -0.9354f, -0.9150f);
+        AssertAllBevelRowsSpanGap(gap1Span, expectedBevelStrips, -0.5400f, -0.2350f);
+        AssertAllBevelRowsSpanGap(gap2Span, expectedBevelStrips, 0.9350f, 0.9704f);
+    }
+
+    private static void AccumulateRowSpan(
+        Dictionary<int, (float Min, float Max)> spans,
+        int row,
+        float triMinX,
+        float triMaxX
+    )
+    {
+        spans[row] = spans.TryGetValue(row, out (float Min, float Max) existing)
+            ? (MathF.Min(existing.Min, triMinX), MathF.Max(existing.Max, triMaxX))
+            : (triMinX, triMaxX);
+    }
+
+    private static void AssertAllBevelRowsSpanGap(
+        Dictionary<int, (float Min, float Max)> spans,
+        int expectedRows,
+        float expectedMinX,
+        float expectedMaxX
+    )
+    {
+        Assert.Equal(expectedRows, spans.Count);
+        for (int row = 0; row < expectedRows; row++)
+        {
+            (float minX, float maxX) = spans[row];
+            Assert.True(minX <= expectedMinX + 2e-4f, $"Row {row} gap start {minX:F4}.");
+            Assert.True(maxX >= expectedMaxX - 2e-4f, $"Row {row} gap end {maxX:F4}.");
+        }
     }
 
     private static void AssertValidTrianglesAndNormals(MeshSliceData mesh, int submeshIndex)

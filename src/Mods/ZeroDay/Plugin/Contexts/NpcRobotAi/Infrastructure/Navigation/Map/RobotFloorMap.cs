@@ -68,6 +68,11 @@ internal static partial class RobotFloorMap
     internal static bool HasCachedOwner(CleanSystem? clean) =>
         clean is not null && s_ownerCaches.TryGetValue(clean, out _);
 
+    internal static RobotObstacleIndex? GetObstacleIndexForTest(CleanSystem? clean) =>
+        clean is not null && s_ownerCaches.TryGetValue(clean, out OwnerCache? owner)
+            ? owner.Obstacles
+            : null;
+
     internal static int CountRetainedDestroyedOwners()
     {
         int retainedDestroyed = 0;

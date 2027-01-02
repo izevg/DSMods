@@ -20,6 +20,8 @@ internal static class RegisterCounterWidth
 
     private static readonly Dictionary<Transform, AppliedUnit> Units = [];
     private static readonly Dictionary<Transform, PendingSlotRestore> PendingRestoredSlots = [];
+    private static readonly HashSet<Transform> PendingBagStandUnits = [];
+    private static bool s_watchingBagStands;
 
     internal static ConfigEntry<bool>? Enabled { get; set; }
 
@@ -52,6 +54,11 @@ internal static class RegisterCounterWidth
 
     private sealed class AppliedUnit(
         Transform unit,
+        Transform body,
+        Station mat,
+        Vector3 rightWorld,
+        Vector3 clerkWorld,
+        (float Min, float Max) tabletopRightSpan,
         MeshFilter filter,
         Mesh? originalFilterMesh,
         MeshCollider? collider,
@@ -63,6 +70,11 @@ internal static class RegisterCounterWidth
     )
     {
         internal Transform Unit { get; } = unit;
+        internal Transform Body { get; } = body;
+        internal Station Mat { get; } = mat;
+        internal Vector3 RightWorld { get; } = rightWorld;
+        internal Vector3 ClerkWorld { get; } = clerkWorld;
+        internal (float Min, float Max) TabletopRightSpan { get; } = tabletopRightSpan;
         internal MeshFilter Filter { get; } = filter;
         internal Mesh? OriginalFilterMesh { get; } = originalFilterMesh;
         internal MeshCollider? Collider { get; } = collider;
@@ -71,6 +83,19 @@ internal static class RegisterCounterWidth
         internal List<PositionChange> Positions { get; } = positions;
         internal List<ShelfSlot> MovedSlots { get; } = movedSlots;
         private CounterClaim.ClaimLease? _claimLease = claimLease;
+
+        internal bool HasPositionChange(Transform part)
+        {
+            for (int i = 0; i < Positions.Count; i++)
+            {
+                if (ReferenceEquals(Positions[i].Part, part))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
 
         internal PendingSlotRestore CapturePendingSlots()
         {
@@ -132,6 +157,7 @@ internal static class RegisterCounterWidth
     {
         if (unit != null && Units.Remove(unit, out AppliedUnit applied))
         {
+            PendingBagStandUnits.Remove(unit);
             PendingRestoredSlots[unit] = applied.CapturePendingSlots();
             applied.Restore(deferMeshRetire: true, markSlotsDirty: false);
         }
@@ -240,8 +266,11 @@ internal static class RegisterCounterWidth
 
             CommitUnit(
                 unit,
+                body,
                 mat,
                 right,
+                clerk,
+                tabletopRightSpan,
                 filter,
                 originalFilterMesh,
                 collider,
@@ -264,18 +293,139 @@ internal static class RegisterCounterWidth
         }
     }
 
+    internal static bool HasWidenedUnits => Units.Count > 0;
+
+    internal static void EnsureBagStandShifted(Transform? unit)
+    {
+        if (
+            Enabled?.Value != true
+            || unit == null
+            || !Units.TryGetValue(unit, out AppliedUnit? applied)
+        )
+        {
+            return;
+        }
+
+        Transform? bagStand = unit.Find(RegisterPeripheralLayout.BagStandName);
+        if (bagStand == null)
+        {
+            return;
+        }
+
+        PendingBagStandUnits.Remove(unit);
+        if (applied.HasPositionChange(bagStand))
+        {
+            return;
+        }
+
+        if (
+            !RegisterPeripheralLayout.CanShiftBagStand(
+                unit,
+                applied.Body,
+                applied.Mat,
+                bagStand,
+                applied.RightWorld,
+                applied.ClerkWorld,
+                applied.TabletopRightSpan,
+                out float shiftMeters
+            )
+        )
+        {
+            return;
+        }
+
+        Vector3 delta = unit.InverseTransformVector(applied.RightWorld * shiftMeters);
+        Vector3 target = bagStand.localPosition + delta;
+        applied.Positions.Add(new PositionChange(bagStand, bagStand.localPosition, target));
+        bagStand.localPosition = target;
+        Physics.SyncTransforms();
+        CounterSceneReader.InvalidateUnit(unit);
+    }
+
+    private static void WatchPendingBagStand(Transform unit, AppliedUnit applied)
+    {
+        if (
+            unit.Find(RegisterPeripheralLayout.BagStandName) is { } existing
+            && applied.HasPositionChange(existing)
+        )
+        {
+            PendingBagStandUnits.Remove(unit);
+            return;
+        }
+
+        PendingBagStandUnits.Add(unit);
+        if (!s_watchingBagStands)
+        {
+            s_watchingBagStands = true;
+            Application.onBeforeRender += FlushPendingBagStands;
+        }
+    }
+
+    private static void FlushPendingBagStands()
+    {
+        if (PendingBagStandUnits.Count == 0)
+        {
+            StopWatchingBagStands();
+            return;
+        }
+
+        List<Transform>? done = null;
+        foreach (Transform unit in PendingBagStandUnits)
+        {
+            if (unit == null || !Units.ContainsKey(unit))
+            {
+                done ??= [];
+                done.Add(unit!);
+                continue;
+            }
+
+            if (unit.Find(RegisterPeripheralLayout.BagStandName) != null)
+            {
+                done ??= [];
+                done.Add(unit);
+            }
+        }
+
+        if (done is not null)
+        {
+            for (int i = 0; i < done.Count; i++)
+            {
+                Transform unit = done[i];
+                PendingBagStandUnits.Remove(unit);
+                EnsureBagStandShifted(unit);
+            }
+        }
+
+        if (PendingBagStandUnits.Count == 0)
+        {
+            StopWatchingBagStands();
+        }
+    }
+
+    private static void StopWatchingBagStands()
+    {
+        if (s_watchingBagStands)
+        {
+            s_watchingBagStands = false;
+            Application.onBeforeRender -= FlushPendingBagStands;
+        }
+    }
+
     internal static void AfterCamera(RegisterMode __instance, ref float fov, bool __runOriginal)
     {
         if (
             __runOriginal
-            && __instance.Panel is not (RegisterPanel.Change or RegisterPanel.TakeCash)
             && __instance.Reg?.mat != null
             && Units.Count > 0
             && __instance.Reg.mat.transform.parent is { } unit
             && Units.ContainsKey(unit)
         )
         {
-            fov += 5f;
+            EnsureBagStandShifted(unit);
+            if (__instance.Panel is not (RegisterPanel.Change or RegisterPanel.TakeCash))
+            {
+                fov += 5f;
+            }
         }
     }
 
@@ -297,8 +447,14 @@ internal static class RegisterCounterWidth
             for (int i = 0; i < obsolete.Count; i++)
             {
                 Units.Remove(obsolete[i]);
+                PendingBagStandUnits.Remove(obsolete[i]);
                 PendingRestoredSlots.Remove(obsolete[i]);
             }
+        }
+
+        if (PendingBagStandUnits.Count == 0)
+        {
+            StopWatchingBagStands();
         }
 
         PrunePendingSlotsForScene(scene);
@@ -312,6 +468,8 @@ internal static class RegisterCounterWidth
             applied.Restore(deferMeshRetire: false, markSlotsDirty: true);
         }
 
+        PendingBagStandUnits.Clear();
+        StopWatchingBagStands();
         Units.Clear();
         foreach (PendingSlotRestore pending in PendingRestoredSlots.Values)
         {
@@ -330,8 +488,11 @@ internal static class RegisterCounterWidth
     )]
     private static void CommitUnit(
         Transform unit,
+        Transform body,
         Station mat,
         Vector3 right,
+        Vector3 clerk,
+        (float Min, float Max) tabletopRightSpan,
         MeshFilter filter,
         Mesh? originalFilterMesh,
         MeshCollider? collider,
@@ -341,11 +502,23 @@ internal static class RegisterCounterWidth
     )
     {
         List<RegisterPeripheralLayout.PlannedMove> planned =
-            RegisterPeripheralLayout.PlanDirectChildMoves(unit, mat, right);
+            RegisterPeripheralLayout.PlanDirectChildMoves(
+                unit,
+                body,
+                mat,
+                right,
+                clerk,
+                tabletopRightSpan
+            );
         var positions = new List<PositionChange>(planned.Count);
         List<ShelfSlot> movedSlots = RegisterPeripheralLayout.CollectMovedShelfSlots(planned);
         var applied = new AppliedUnit(
             unit,
+            body,
+            mat,
+            right,
+            clerk,
+            tabletopRightSpan,
             filter,
             originalFilterMesh,
             collider,
@@ -374,6 +547,7 @@ internal static class RegisterCounterWidth
             }
 
             Units.Add(unit, applied);
+            WatchPendingBagStand(unit, applied);
             PendingRestoredSlots.Remove(unit, out PendingSlotRestore? pending);
             MarkChangedSlotsDirty(movedSlots, pending);
             Physics.SyncTransforms();

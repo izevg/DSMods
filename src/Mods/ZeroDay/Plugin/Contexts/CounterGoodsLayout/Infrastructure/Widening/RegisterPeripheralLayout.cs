@@ -13,6 +13,7 @@ namespace DojinshiShop.ZeroDay.Contexts.CounterGoodsLayout;
 internal static class RegisterPeripheralLayout
 {
     private const string CounterPrefix = "FX_RegisterCounter_";
+    internal const string BagStandName = "RegisterBagStand";
     private const float EdgeMarginTolerance = 1e-4f;
     private const float OverlapTolerance = 0.001f;
 
@@ -21,6 +22,7 @@ internal static class RegisterPeripheralLayout
         Unmoved,
         Right,
         Left,
+        BagStand,
     }
 
     [StructLayout(LayoutKind.Auto)]
@@ -113,6 +115,11 @@ internal static class RegisterPeripheralLayout
         }
 
         string name = part.name;
+        if (string.Equals(name, BagStandName, StringComparison.Ordinal))
+        {
+            return ShiftGroup.BagStand;
+        }
+
         string? stationId = part.TryGetComponent<Station>(out var station)
             ? station.stationId
             : null;
@@ -149,8 +156,11 @@ internal static class RegisterPeripheralLayout
 
     internal static List<PlannedMove> PlanDirectChildMoves(
         Transform unit,
+        Transform body,
         Station mat,
-        Vector3 rightWorld
+        Vector3 rightWorld,
+        Vector3 clerkWorld,
+        (float Min, float Max) widenedTabletopRightSpan
     )
     {
         var moves = new List<PlannedMove>(32);
@@ -170,15 +180,124 @@ internal static class RegisterPeripheralLayout
                 continue;
             }
 
-            Vector3 delta = group == ShiftGroup.Right ? rightLocal : leftLocal;
-            float signedRight =
-                group == ShiftGroup.Right
-                    ? RegisterTabletopProfile.RightGroupShiftMeters
-                    : RegisterTabletopProfile.LeftGroupShiftMeters;
+            float signedRight;
+            Vector3 delta;
+            if (group == ShiftGroup.BagStand)
+            {
+                signedRight = ComputeBagStandShift(
+                    part,
+                    body,
+                    rightWorld,
+                    clerkWorld,
+                    widenedTabletopRightSpan
+                );
+                if (signedRight <= 1e-5f)
+                {
+                    continue;
+                }
+
+                delta = unit.InverseTransformVector(rightWorld * signedRight);
+            }
+            else
+            {
+                signedRight =
+                    group == ShiftGroup.Right
+                        ? RegisterTabletopProfile.RightGroupShiftMeters
+                        : RegisterTabletopProfile.LeftGroupShiftMeters;
+                delta = group == ShiftGroup.Right ? rightLocal : leftLocal;
+            }
+
             moves.Add(new PlannedMove(part, group, signedRight, part.localPosition + delta));
         }
 
         return moves;
+    }
+
+    internal static float ComputeBagStandShift(
+        Transform bagStand,
+        Transform body,
+        Vector3 rightWorld,
+        Vector3 clerkWorld,
+        (float Min, float Max) widenedTabletopRightSpan
+    )
+    {
+        float minAllowed =
+            widenedTabletopRightSpan.Min + RegisterTabletopProfile.EdgeMarginMinimumMeters;
+        float maxAllowed =
+            widenedTabletopRightSpan.Max - RegisterTabletopProfile.EdgeMarginMinimumMeters;
+        if (TryMeasureSubtree(bagStand, body.position, rightWorld, clerkWorld) is not { } before)
+        {
+            return RegisterTabletopProfile.BagStandShiftMeters;
+        }
+
+        return ClampBagStandShift(before, minAllowed, maxAllowed);
+    }
+
+    private static float ClampBagStandShift(CounterBox3D before, float minAllowed, float maxAllowed)
+    {
+        float maxShift = Mathf.Max(0f, maxAllowed - before.MaxX);
+        float shift = Mathf.Min(RegisterTabletopProfile.BagStandShiftMeters, maxShift);
+        return before.MinX + shift >= minAllowed - EdgeMarginTolerance ? shift : 0f;
+    }
+
+    internal static bool CanShiftBagStand(
+        Transform unit,
+        Transform body,
+        Station mat,
+        Transform bagStand,
+        Vector3 rightWorld,
+        Vector3 clerkWorld,
+        (float Min, float Max) widenedTabletopRightSpan,
+        out float shiftMeters
+    )
+    {
+        shiftMeters = ComputeBagStandShift(
+            bagStand,
+            body,
+            rightWorld,
+            clerkWorld,
+            widenedTabletopRightSpan
+        );
+        if (shiftMeters <= 1e-5f)
+        {
+            return false;
+        }
+
+        if (TryMeasureSubtree(bagStand, body.position, rightWorld, clerkWorld) is not { } before)
+        {
+            return true;
+        }
+
+        CounterBox3D after = ShiftBoxX(before, shiftMeters);
+        for (int i = 0; i < unit.childCount; i++)
+        {
+            Transform other = unit.GetChild(i);
+            if (
+                ReferenceEquals(other, bagStand)
+                || !other.gameObject.activeInHierarchy
+                || IsIgnoredForClearance(other, body, mat)
+                || IsCableOrMat(other.name)
+            )
+            {
+                continue;
+            }
+
+            if (TryMeasureSubtree(other, body.position, rightWorld, clerkWorld) is not { } box)
+            {
+                continue;
+            }
+
+            if (
+                !before.Intersects(box, -OverlapTolerance)
+                && after.Intersects(box, -OverlapTolerance)
+            )
+            {
+                shiftMeters = 0f;
+                return false;
+            }
+        }
+
+        return true;
     }
 
     internal static bool ValidateClearance(
@@ -219,10 +338,14 @@ internal static class RegisterPeripheralLayout
             {
                 ShiftGroup.Right => RegisterTabletopProfile.RightGroupShiftMeters,
                 ShiftGroup.Left => RegisterTabletopProfile.LeftGroupShiftMeters,
+                ShiftGroup.BagStand => ClampBagStandShift(before, minAllowed, maxAllowed),
                 _ => 0f,
             };
             CounterBox3D after = ShiftBoxX(before, shiftR);
-            if (group != ShiftGroup.Unmoved && (after.MinX < minAllowed || after.MaxX > maxAllowed))
+            if (
+                group is ShiftGroup.Right or ShiftGroup.Left
+                && (after.MinX < minAllowed || after.MaxX > maxAllowed)
+            )
             {
                 return false;
             }
