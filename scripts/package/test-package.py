@@ -2,6 +2,7 @@
 """Exercise package layout without refs and rebuild the release set twice with refs."""
 
 import argparse
+from datetime import datetime, timezone
 import io
 import json
 import os
@@ -12,11 +13,12 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 from zipfile import ZipFile, ZipInfo
 
 from archives import (
-    TIMESTAMP, checksums, digest, install_into, manifest_path, publish, read_zip, sidecar_name, validate_paths,
-    zip_name,
+    checksums, digest, install_into, manifest_path, publish, read_zip, sidecar_name, validate_paths, zip_name,
+    write_zip, zip_timestamp,
 )
 from descriptors import discover, load_json, verify_publisher
 from package_mods import ROOT, AssetStageContext, copy_sources, make_assets, stage_assets
@@ -42,6 +44,33 @@ def fake_dlls():
         }
         for name, mod in MODS.items()
     }
+
+
+def timestamped_release(stage, epoch):
+    stage.mkdir()
+    context = AssetStageContext(mods=MODS, release=RELEASE, game=GAME, dlls=fake_dlls())
+    with patch.dict(os.environ, {"SOURCE_DATE_EPOCH": epoch}):
+        stage_assets(stage, RELEASE["mods"], context, bundle=True)
+    dates = set()
+    for path in stage.glob("*.zip"):
+        with ZipFile(path) as archive:
+            dates.update(entry.date_time for entry in archive.infolist())
+    return asset_bytes(stage), dates
+
+
+def timestamped_release_pair(root, epochs):
+    return tuple(timestamped_release(root / str(index), epoch) for index, epoch in enumerate(epochs))
+
+
+def timestamp_from_epoch(epoch):
+    with patch.dict(os.environ, {"SOURCE_DATE_EPOCH": epoch}):
+        return zip_timestamp(ROOT)
+
+
+def without_source_date_epoch():
+    environment = os.environ.copy()
+    environment.pop("SOURCE_DATE_EPOCH", None)
+    return patch.dict(os.environ, environment, clear=True)
 
 
 def verify_install(root, installed, expected):
@@ -165,7 +194,7 @@ class PackageLayout(unittest.TestCase):
         for archive in expected.values():
             with ZipFile(self.stage / archive) as zip_file:
                 self.assertEqual(zip_file.namelist(), sorted(zip_file.namelist()))
-                self.assertTrue(all(item.date_time == TIMESTAMP for item in zip_file.infolist()))
+                self.assertTrue(all(item.date_time == zip_timestamp(ROOT) for item in zip_file.infolist()))
 
     def test_unsafe_zip_entries(self):
         for names in (
@@ -211,6 +240,139 @@ class PackageLayout(unittest.TestCase):
             self.assertIn("unresolved private dry-run publisher identity", result.stderr)
 
 
+class ZipTimestampTests(unittest.TestCase):
+    def test_same_epoch_produces_identical_release_archives_with_utc_dos_time(self):
+        # Arrange
+        with TemporaryDirectory(prefix="dojinshi-timestamp-") as temp:
+            # Act
+            first, second = timestamped_release_pair(Path(temp), ("1704067201", "1704067201"))
+
+            # Assert
+            self.assertEqual(first, second)
+            self.assertEqual(first[1], {(2024, 1, 1, 0, 0, 0)})
+
+    def test_new_release_epoch_changes_every_zip_entry_timestamp(self):
+        # Arrange
+        with TemporaryDirectory(prefix="dojinshi-timestamp-") as temp:
+            # Act
+            first, second = timestamped_release_pair(Path(temp), ("1704067201", "1704067203"))
+
+            # Assert
+            self.assertEqual(first[1], {(2024, 1, 1, 0, 0, 0)})
+            self.assertEqual(second[1], {(2024, 1, 1, 0, 0, 2)})
+            self.assertNotEqual(first[0], second[0])
+
+    def test_head_commit_timestamp_is_used_without_epoch_override(self):
+        # Arrange
+        head = int(subprocess.check_output(["git", "log", "-1", "--format=%ct"], cwd=ROOT, text=True))
+        expected = datetime.fromtimestamp(head, timezone.utc)
+        with without_source_date_epoch():
+            # Act
+            actual = zip_timestamp(ROOT)
+
+        # Assert
+        self.assertEqual(actual, (
+            expected.year, expected.month, expected.day,
+            expected.hour, expected.minute, expected.second & ~1,
+        ))
+        self.assertGreater(actual[0], 2020)
+
+    def test_write_zip_defaults_to_resolved_epoch(self):
+        # Arrange
+        with TemporaryDirectory(prefix="dojinshi-timestamp-") as temp:
+            path = Path(temp) / "payload.zip"
+            with patch.dict(os.environ, {"SOURCE_DATE_EPOCH": "1704067201"}):
+                # Act
+                write_zip(path, {"payload": b"hello"})
+
+            # Assert
+            with ZipFile(path) as archive:
+                self.assertEqual(archive.getinfo("payload").date_time, (2024, 1, 1, 0, 0, 0))
+
+    def test_minimum_dos_epoch_is_inclusive(self):
+        # Arrange
+        epoch = "315532800"
+
+        # Act
+        actual = timestamp_from_epoch(epoch)
+
+        # Assert
+        self.assertEqual(actual, (1980, 1, 1, 0, 0, 0))
+
+    def test_maximum_dos_epoch_is_inclusive(self):
+        # Arrange
+        epoch = "4354819198"
+
+        # Act
+        actual = timestamp_from_epoch(epoch)
+
+        # Assert
+        self.assertEqual(actual, (2107, 12, 31, 23, 59, 58))
+
+    def test_epoch_before_minimum_is_rejected(self):
+        # Arrange
+        epoch = "315532799"
+
+        # Act and Assert
+        with self.assertRaisesRegex(ValueError, "outside the 1980-2107"):
+            timestamp_from_epoch(epoch)
+
+    def test_epoch_after_maximum_is_rejected(self):
+        # Arrange
+        epoch = "4354819199"
+
+        # Act and Assert
+        with self.assertRaisesRegex(ValueError, "outside the 1980-2107"):
+            timestamp_from_epoch(epoch)
+
+    def test_odd_epoch_is_floored_to_even_dos_second(self):
+        # Arrange
+        epoch = "1704067201"
+
+        # Act
+        actual = timestamp_from_epoch(epoch)
+
+        # Assert
+        self.assertEqual(actual, (2024, 1, 1, 0, 0, 0))
+
+    def test_malformed_epoch_is_rejected(self):
+        # Arrange
+        with patch.dict(os.environ, {"SOURCE_DATE_EPOCH": "abc"}):
+            # Act and Assert
+            with self.assertRaisesRegex(ValueError, "integer Unix timestamp"):
+                zip_timestamp(ROOT)
+
+    def test_empty_epoch_is_rejected(self):
+        # Arrange
+        epoch = ""
+
+        # Act and Assert
+        with self.assertRaisesRegex(ValueError, "integer Unix timestamp"):
+            timestamp_from_epoch(epoch)
+
+    def test_non_git_source_fails_without_epoch_override(self):
+        # Arrange
+        with TemporaryDirectory(prefix="dojinshi-non-git-") as temp:
+            with without_source_date_epoch():
+                # Act and Assert
+                with self.assertRaises(subprocess.CalledProcessError):
+                    zip_timestamp(Path(temp))
+
+    def test_zero_epoch_is_rejected(self):
+        # Arrange
+        with patch.dict(os.environ, {"SOURCE_DATE_EPOCH": "0"}):
+            # Act and Assert
+            with self.assertRaisesRegex(ValueError, "outside the 1980-2107"):
+                zip_timestamp(ROOT)
+
+    def test_negative_epoch_is_rejected(self):
+        # Arrange
+        with patch.dict(os.environ, {"SOURCE_DATE_EPOCH": "-1"}):
+            # Act and Assert
+            with self.assertRaisesRegex(ValueError, "outside the 1980-2107"):
+                zip_timestamp(ROOT)
+
+
 def clean_build(parent, label, stamp, refs):
     source = parent / label / "source"
     output = parent / label / "assets"
@@ -240,7 +402,10 @@ def verify_reproducible(refs):
 def run_layout(assets=None):
     print(f"Package layout fixtures: {'built release assets' if assets else 'synthetic DLLs'}.", flush=True)
     methods = unittest.defaultTestLoader.getTestCaseNames(PackageLayout)
-    suite = unittest.TestSuite(PackageLayout(method, assets) for method in methods)
+    suite = unittest.TestSuite((
+        unittest.defaultTestLoader.loadTestsFromTestCase(ZipTimestampTests),
+        unittest.TestSuite(PackageLayout(method, assets) for method in methods),
+    ))
     return unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful()
 
 

@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 from xml.etree import ElementTree
 from zipfile import BadZipFile
 
-from archives import checksums, digest, manifest_path, publish, sidecar_name, write_zip, zip_name
+from archives import checksums, digest, manifest_path, publish, sidecar_name, write_zip, zip_name, zip_timestamp
 from descriptors import dependency_order, discover, load_json, origin_repository, verify_publisher, verify_tag
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -145,11 +145,12 @@ def package_entries(mod, mods, release, game, dlls):
 def stage_assets(stage, selection, context, *, bundle=False):
     all_entries = {}
     names = []
+    timestamp = zip_timestamp(ROOT)
     for name in selection:
         mod = context.mods[name]
         entries = package_entries(mod, context.mods, context.release, context.game, context.dlls[name])
         archive, external = zip_name(name, mod["version"]), sidecar_name(name)
-        write_zip(stage / archive, entries)
+        write_zip(stage / archive, entries, timestamp=timestamp)
         (stage / external).write_bytes(entries[manifest_path(name)])
         names.extend((archive, external))
         if all_entries.keys() & entries.keys():
@@ -157,7 +158,7 @@ def stage_assets(stage, selection, context, *, bundle=False):
         all_entries.update(entries)
     if bundle:
         name = zip_name("AllInOne", context.release["version"])
-        write_zip(stage / name, all_entries)
+        write_zip(stage / name, all_entries, timestamp=timestamp)
         (stage / "SHA256SUMS.txt").write_bytes(checksums(stage, [*names, name]))
 
 
