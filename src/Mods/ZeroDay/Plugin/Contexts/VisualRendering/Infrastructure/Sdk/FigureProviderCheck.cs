@@ -13,8 +13,11 @@ namespace DojinshiShop.ZeroDay.Contexts.VisualRendering;
 internal static class FigureProviderCheck
 {
     private const string ProviderGuid = "doujinshop.customitems";
-    private const string CustomItemsHash =
-        "36A443F439435DF060AF20403EEDB4ADE8DA192FF28F2F7BD67424F90FF5FF49";
+    private static readonly (Version Version, string Sha256)[] ApprovedProviders =
+    [
+        (new Version(1, 14, 1), "36A443F439435DF060AF20403EEDB4ADE8DA192FF28F2F7BD67424F90FF5FF49"),
+        (new Version(1, 15, 0), "5B6D25BB511963C970B0EE5835F9FADC139DA7AF966AEBFB3C091E4072B3936C"),
+    ];
     private static readonly NamespacedId ProviderJob = new(
         "com.dojinshishop.zeroday",
         "figure-provider-check"
@@ -94,6 +97,29 @@ internal static class FigureProviderCheck
         s_scheduled = verified;
     }
 
+    internal static bool TryGetApprovedHash(Version? version, out string? expectedHash)
+    {
+        if (version is not null)
+        {
+            foreach ((Version approvedVersion, string approvedHash) in ApprovedProviders)
+            {
+                if (approvedVersion == version)
+                {
+                    expectedHash = approvedHash;
+                    return true;
+                }
+            }
+        }
+
+        expectedHash = null;
+        return false;
+    }
+
+    internal static bool MatchesApprovedProvider(Version? version, string? path) =>
+        TryGetApprovedHash(version, out string? expectedHash)
+        && !string.IsNullOrWhiteSpace(path)
+        && MatchesFileHash(path, expectedHash!, CancellationToken.None);
+
     private static bool RunMetadataStep(double grantedMs)
     {
         if (s_scheduled)
@@ -107,7 +133,7 @@ internal static class FigureProviderCheck
             || Chainloader.PluginInfos is null
             || !Chainloader.PluginInfos.TryGetValue(ProviderGuid, out PluginInfo? info)
             || info is null
-            || info.Metadata.Version != new Version(1, 14, 1)
+            || !TryGetApprovedHash(info.Metadata.Version, out string? expectedHash)
             || string.IsNullOrWhiteSpace(info.Location)
         )
         {
@@ -120,18 +146,32 @@ internal static class FigureProviderCheck
         old?.Cancel();
         old?.Dispose();
         string location = info.Location;
+        string expected = expectedHash!;
         CancellationToken token = cts.Token;
-        ThreadPool.QueueUserWorkItem(_ => VerifyHash(location, generation, token));
+        ThreadPool.QueueUserWorkItem(_ => VerifyHash(location, expected, generation, token));
         return true;
     }
 
-    private static void VerifyHash(string path, int generation, CancellationToken token)
+    private static void VerifyHash(
+        string path,
+        string expectedHash,
+        int generation,
+        CancellationToken token
+    )
+    {
+        if (MatchesFileHash(path, expectedHash, token))
+        {
+            Volatile.Write(ref s_verifiedGeneration, generation);
+        }
+    }
+
+    private static bool MatchesFileHash(string path, string expectedHash, CancellationToken token)
     {
         try
         {
             if (token.IsCancellationRequested || !File.Exists(path))
             {
-                return;
+                return false;
             }
 
             using var stream = File.OpenRead(path);
@@ -139,20 +179,18 @@ internal static class FigureProviderCheck
             byte[] digest = sha.ComputeHash(stream);
             if (token.IsCancellationRequested)
             {
-                return;
+                return false;
             }
 
             string hex = BitConverter
                 .ToString(digest)
                 .Replace("-", string.Empty, StringComparison.Ordinal);
-            if (string.Equals(hex, CustomItemsHash, StringComparison.Ordinal))
-            {
-                Volatile.Write(ref s_verifiedGeneration, generation);
-            }
+            return string.Equals(hex, expectedHash, StringComparison.Ordinal);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             // Verification remains false on unreadable provider files.
+            return false;
         }
     }
 }

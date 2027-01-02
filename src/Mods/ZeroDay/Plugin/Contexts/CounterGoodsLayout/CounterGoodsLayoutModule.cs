@@ -4,6 +4,9 @@ using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
+using BepInEx;
+using BepInEx.Bootstrap;
+using BepInEx.Configuration;
 using DojinshiShop.ModsBase.Domain.Sdk.Hosting;
 using DojinshiShop.ModsBase.Runtime.Hosting;
 using DojinshiShop.ModsBase.Runtime.Patching;
@@ -24,6 +27,11 @@ public sealed class CounterGoodsLayoutModule : IModModule, ISdkModule
     [ThreadStatic]
     private static ScanTransition? s_scan;
 
+    private static readonly MethodInfo NativeBegin = AccessTools.DeclaredMethod(
+        typeof(Register),
+        nameof(Register.Begin),
+        [typeof(CustomerAgent), typeof(List<Product>)]
+    );
     private static readonly MethodInfo NativeStop = AccessTools.DeclaredMethod(
         typeof(CounterMove),
         nameof(CounterMove.Stop)
@@ -38,9 +46,47 @@ public sealed class CounterGoodsLayoutModule : IModModule, ISdkModule
     );
 
     private const string PatchOwner = "com.dojinshishop.zeroday.countergoodslayout";
+    internal const string ScanFromTheFrontOwner = "hj.doujinshopsimulator.scanfromthefront";
 
     internal static bool HasForeignMoveHooks() =>
         HasForeignHooks(NativeStop) || HasForeignHooks(NativeGo);
+
+    // ScanFromTheFront installs Harmony postfixes on Register.Begin and Register.ScanOne even when
+    // disabled in its config. Yield per-session pose ownership whenever its owner holds a live
+    // patch on either method, unless its public BepInEx General/Enabled entry explicitly reports
+    // false. CounterTapestry and VisualRendering patches on Register never trigger a yield.
+    internal static bool ShouldYieldCheckoutPoseOwnership() =>
+        (
+            HasPatchOwner(NativeBegin, ScanFromTheFrontOwner)
+            || HasPatchOwner(NativeScan, ScanFromTheFrontOwner)
+        ) && !IsScanFromTheFrontExplicitlyDisabled();
+
+    internal static bool IsConfigDisabled(ConfigFile? config) =>
+        config is not null
+        && config.TryGetEntry("General", "Enabled", out ConfigEntry<bool> enabled)
+        && !enabled.Value;
+
+    private static bool IsScanFromTheFrontExplicitlyDisabled()
+    {
+        if (
+            string.IsNullOrWhiteSpace(Paths.BepInExConfigPath)
+            || Chainloader.PluginInfos is null
+            || !Chainloader.PluginInfos.TryGetValue(ScanFromTheFrontOwner, out PluginInfo? info)
+            || info?.Instance is not BaseUnityPlugin plugin
+        )
+        {
+            return false;
+        }
+
+        return IsConfigDisabled(plugin.Config);
+    }
+
+    private static bool HasPatchOwner(MethodInfo? target, string owner) =>
+        target is not null
+        && Harmony
+            .GetPatchInfo(target)
+            ?.Owners.Any(existing => string.Equals(existing, owner, StringComparison.Ordinal))
+            == true;
 
     private static bool HasForeignHooks(MethodInfo target) =>
         Harmony
@@ -185,7 +231,11 @@ public sealed class CounterGoodsLayoutModule : IModModule, ISdkModule
                 )
         );
 
-    private sealed record BeginTransition(CheckoutSession? Session, Product[]? Basket);
+    private sealed record BeginTransition(
+        CheckoutSession? Session,
+        Product[]? Basket,
+        bool YieldPoseOwnership
+    );
 
     private sealed class ScanTransition(
         Register register,
@@ -212,7 +262,10 @@ public sealed class CounterGoodsLayoutModule : IModModule, ISdkModule
         Register __instance,
         List<Product>? basket,
         out BeginTransition? __state
-    ) => __state = CanPatch ? new(__instance.Session, basket?.ToArray()) : null;
+    ) =>
+        __state = CanPatch
+            ? new(__instance.Session, basket?.ToArray(), ShouldYieldCheckoutPoseOwnership())
+            : null;
 
     private static void AfterBegin(
         Register __instance,
@@ -227,11 +280,18 @@ public sealed class CounterGoodsLayoutModule : IModModule, ISdkModule
             && __result
             && __state?.Basket is { } basket
             && !ReferenceEquals(__instance.Session, __state.Session)
-            && __instance.items.Count == basket.Length
-            && BasketMatches(__instance, basket)
         )
         {
-            RegisterGoods.Begin(__instance);
+            if (__state.YieldPoseOwnership || ShouldYieldCheckoutPoseOwnership())
+            {
+                RegisterGoods.Clear(__instance);
+                return;
+            }
+
+            if (__instance.items.Count == basket.Length && BasketMatches(__instance, basket))
+            {
+                RegisterGoods.Begin(__instance);
+            }
         }
     }
 

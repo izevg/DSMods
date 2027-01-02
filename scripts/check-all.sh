@@ -70,7 +70,8 @@ if [[ $lane == customitems ]]; then
     FurnitureRefreshWithOnlyTheLockedProviderNormalizesTheCustomSection \
     FurnitureRefreshWithProviderFirstReusesTheLocalSignature \
     FurnitureRefreshWithZeroDayFirstReusesTheLocalSignature \
-    LockedProviderAndShippingFurnitureOverlapMatchTheRegistrationContract; do
+    LockedProviderAndShippingFurnitureOverlapMatchTheRegistrationContract \
+    ProductSetLookWithLockedProviderSuppressesBareStickerInsideFigureRestorationBracket; do
     dotnet test tests/ZeroDay.IntegrationTests -c Release --no-build --no-restore --nologo \
       --filter "Lane=CustomItemsReal&FullyQualifiedName=DojinshiShop.ZeroDay.IntegrationTests.CustomItemsContractTests.$contract" \
       --logger "trx;LogFileName=$contract.trx" --results-directory "$test_results"

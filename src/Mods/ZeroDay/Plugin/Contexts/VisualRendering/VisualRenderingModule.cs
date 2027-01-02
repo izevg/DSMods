@@ -80,7 +80,7 @@ public sealed class VisualRenderingModule : IModModule, ISdkModule
             "CustomItemsStaticFigures",
             "",
             new ConfigDescription(
-                "Comma-separated product IDs for immutable, opaque figures from the locked CustomItems 1.14.1 provider."
+                "Comma-separated product IDs for immutable, opaque figures from the locked CustomItems 1.14.1 or 1.15.0 provider."
             )
         );
         FigureShadowProxy = config.Bind(

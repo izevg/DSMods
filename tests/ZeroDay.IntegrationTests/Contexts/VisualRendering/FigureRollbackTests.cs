@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using DojinshiShop.ModsBase.Domain.Geometry.Simplification;
 using DojinshiShop.ModsBase.Domain.Sdk;
 using DojinshiShop.ModsBase.Runtime.Rendering.Lod;
+using DojinshiShop.ModsBase.TestKit.Fixtures;
 using DojinshiShop.ModsBase.TestKit.Unity;
 using DojinshiShop.ZeroDay.Contexts.VisualRendering;
 using HarmonyLib;
@@ -339,6 +341,31 @@ public sealed class FigureRollbackTests
             FigureRuntime.UseRuntimeForTest(null);
             CompileReset()();
         }
+    }
+
+    [Fact]
+    public void FigureProviderCheckApprovesOnlyExactVerifiedVersionAndHashPairs()
+    {
+        Assert.True(FigureProviderCheck.TryGetApprovedHash(new Version(1, 14, 1), out string? h14));
+        Assert.Equal("36A443F439435DF060AF20403EEDB4ADE8DA192FF28F2F7BD67424F90FF5FF49", h14);
+        Assert.True(FigureProviderCheck.TryGetApprovedHash(new Version(1, 15, 0), out string? h15));
+        Assert.Equal("5B6D25BB511963C970B0EE5835F9FADC139DA7AF966AEBFB3C091E4072B3936C", h15);
+        Assert.False(FigureProviderCheck.TryGetApprovedHash(new Version(1, 15, 1), out _));
+        Assert.False(FigureProviderCheck.TryGetApprovedHash(new Version(1, 16, 0), out _));
+        Assert.False(FigureProviderCheck.TryGetApprovedHash(null, out _));
+
+        using var folder = new TemporaryDirectory();
+        string wrongFile = Path.Combine(folder.Path, "CustomItems.dll");
+        File.WriteAllBytes(wrongFile, [1, 2, 3, 4]);
+        Assert.False(FigureProviderCheck.MatchesApprovedProvider(new Version(1, 15, 0), wrongFile));
+        Assert.False(FigureProviderCheck.MatchesApprovedProvider(new Version(1, 14, 1), wrongFile));
+        Assert.False(FigureProviderCheck.MatchesApprovedProvider(new Version(1, 15, 1), wrongFile));
+        Assert.False(
+            FigureProviderCheck.MatchesApprovedProvider(
+                new Version(1, 15, 0),
+                Path.Combine(folder.Path, "missing.dll")
+            )
+        );
     }
 
     private static bool IsUnityNull(Object value) => value == null;

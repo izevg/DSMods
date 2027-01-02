@@ -1,9 +1,9 @@
 {
   "Guid": "doujinshop.customitems",
-  "Version": "1.14.1",
+  "Version": "1.15.0",
   "AssemblyVersion": "1.0.0.0",
-  "Sha256": "36a443f439435df060af20403eedb4ade8da192ff28f2f7bd67424f90ff5ff49",
-  "Mvid": "ec7c8478-c162-4bd4-8d8b-a3a76aab2214",
+  "Sha256": "5b6d25bb511963c970b0ee5835f9fadc139da7af966aebfb3c091e4072b3936c",
+  "Mvid": "d252e028-18ed-4b04-888e-b556f16801ad",
   "TargetBuild": "27641592",
   "ShippingDepthUiMvid": "3a6cf603-3316-4de6-b92e-19c4c554637d",
   "SyntheticScreen": 4771,
@@ -13,5 +13,12 @@
     "ProviderType": "CustomItems.Store",
     "Prefix": "BeforeFurniture",
     "Postfix": "AfterFurniture"
+  },
+  "LookOverlap": {
+    "Type": "Hshop.Product",
+    "Method": "SetLook",
+    "ProviderType": "CustomItems.Titles",
+    "Prefix": "BeforeLook",
+    "Postfix": null
   }
 }

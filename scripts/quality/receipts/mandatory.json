@@ -4,7 +4,8 @@
       "DojinshiShop.ZeroDay.IntegrationTests.CustomItemsContractTests.FurnitureRefreshWithOnlyTheLockedProviderNormalizesTheCustomSection",
       "DojinshiShop.ZeroDay.IntegrationTests.CustomItemsContractTests.FurnitureRefreshWithProviderFirstReusesTheLocalSignature",
       "DojinshiShop.ZeroDay.IntegrationTests.CustomItemsContractTests.FurnitureRefreshWithZeroDayFirstReusesTheLocalSignature",
-      "DojinshiShop.ZeroDay.IntegrationTests.CustomItemsContractTests.LockedProviderAndShippingFurnitureOverlapMatchTheRegistrationContract"
+      "DojinshiShop.ZeroDay.IntegrationTests.CustomItemsContractTests.LockedProviderAndShippingFurnitureOverlapMatchTheRegistrationContract",
+      "DojinshiShop.ZeroDay.IntegrationTests.CustomItemsContractTests.ProductSetLookWithLockedProviderSuppressesBareStickerInsideFigureRestorationBracket"
     ]
   },
   "pure": {

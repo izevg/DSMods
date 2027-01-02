@@ -1,11 +1,15 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
+using BepInEx.Configuration;
+using DojinshiShop.ModsBase.Runtime.Patching;
 using DojinshiShop.ModsBase.Runtime.Resources.Scopes;
+using DojinshiShop.ModsBase.TestKit.Fixtures;
 using DojinshiShop.ModsBase.TestKit.Harmony;
 using DojinshiShop.ModsBase.TestKit.Unity;
 using DojinshiShop.ZeroDay.Contexts.ProtonPerf;
@@ -81,26 +85,57 @@ internal sealed class FurnitureRefreshJourney : IDisposable
 
     internal void RunRealProviderOrder(int order, CustomItemsFixture.Contract locked, Type provider)
     {
-        using IDisposable? first = order is 0 or 1 ? InstallRealForeign(locked, provider) : null;
-        using IDisposable? local = order == 0 ? null : CustomItemsFixture.InstallFurniture();
-        using IDisposable? second = order == 2 ? InstallRealForeign(locked, provider) : null;
+        Action<bool>? setShowDecor = null;
+        using IDisposable? first = order is 0 or 1
+            ? InstallRealForeign(locked, provider, out setShowDecor)
+            : null;
+        using PatchLease? local = order == 0 ? null : CustomItemsFixture.InstallFurniture();
+        using IDisposable? second =
+            order == 2 ? InstallRealForeign(locked, provider, out setShowDecor) : null;
+        Action<bool> toggleDecor = setShowDecor!;
+
+        // Default ShowDecorInFurniture = true (CustomItems 1.15.0 default)
         VerifyRealForeignRefresh();
         VerifySignature(order != 0);
+
+        // ShowDecorInFurniture = false
+        toggleDecor(false);
+        VerifyRealForeignRefresh();
+        VerifySignature(order != 0);
+
+        if (order != 0)
+        {
+            local!.Dispose();
+            VerifyRealForeignRefresh();
+            VerifySignature(local: false);
+
+            toggleDecor(true);
+            using PatchLease reinstalled = CustomItemsFixture.InstallFurniture();
+            VerifyRealForeignRefresh();
+            VerifySignature(local: true);
+        }
     }
 
     [SuppressMessage(
         "Reliability",
         "CA2000",
-        Justification = "The teardown scope owns the patch before the provider hooks are installed."
+        Justification = "The teardown scope owns the patch and temporary config directory before provider hooks are installed."
     )]
-    private TeardownScope InstallRealForeign(CustomItemsFixture.Contract locked, Type provider)
+    private TeardownScope InstallRealForeign(
+        CustomItemsFixture.Contract locked,
+        Type provider,
+        out Action<bool> setShowDecorInFurniture
+    )
     {
         AccessTools
             .DeclaredField(typeof(HsScreen), "<Root>k__BackingField")
             .SetValue(_screen, VisualElementFixture.CreateDetachedVisualElement());
+        _screen.tab = "furniture";
         var resources = new TeardownScope();
         try
         {
+            setShowDecorInFurniture = BindProviderConfig(resources, provider.Assembly);
+            SetProviderStaticProperty(resources, provider, "On", false);
             SetProviderField(resources, provider, "section", "section");
             SetProviderField(resources, provider, "furnitureTab", "tab");
             var scope = new ExactPatchScope(locked.Guid);
@@ -117,7 +152,7 @@ internal sealed class FurnitureRefreshJourney : IDisposable
                 postfix: new HarmonyMethod(
                     CustomItemsFixture.CheckedCallback(
                         provider,
-                        locked.Overlap.Postfix,
+                        locked.Overlap.Postfix!,
                         typeof(void)
                     )
                 )
@@ -129,6 +164,52 @@ internal sealed class FurnitureRefreshJourney : IDisposable
             resources.Dispose();
             throw;
         }
+    }
+
+    [SuppressMessage(
+        "Reliability",
+        "CA2000",
+        Justification = "The teardown scope owns and disposes the temporary config directory."
+    )]
+    private static Action<bool> BindProviderConfig(TeardownScope scope, Assembly assembly)
+    {
+        Type modConfig = assembly.GetType("CustomItems.ModConfig", throwOnError: true)!;
+        FieldInfo[] fields = modConfig.GetFields(BindingFlags.Static | BindingFlags.Public);
+        object?[] previous = fields.Select(field => field.GetValue(null)).ToArray();
+        var folder = new TemporaryDirectory();
+        scope.Register(folder.Dispose);
+        scope.Register(() =>
+        {
+            for (int i = 0; i < fields.Length; i++)
+            {
+                fields[i].SetValue(null, previous[i]);
+            }
+        });
+        var configFile = new ConfigFile(
+            Path.Combine(folder.Path, "doujinshop.customitems.cfg"),
+            saveOnInit: false
+        );
+        AccessTools
+            .DeclaredMethod(modConfig, "Bind", [typeof(ConfigFile)])
+            .Invoke(null, [configFile]);
+        var entry =
+            (ConfigEntry<bool>)
+                AccessTools.DeclaredField(modConfig, "ShowDecorInFurniture").GetValue(null)!;
+        Assert.True(entry.Value);
+        return value => entry.Value = value;
+    }
+
+    private static void SetProviderStaticProperty(
+        TeardownScope scope,
+        Type provider,
+        string property,
+        object? value
+    )
+    {
+        PropertyInfo target = AccessTools.DeclaredProperty(provider, property);
+        object? previous = target.GetValue(null);
+        scope.Register(() => target.SetValue(null, previous));
+        target.SetValue(null, value);
     }
 
     private static void SetProviderField(
