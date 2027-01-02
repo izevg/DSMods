@@ -21,6 +21,7 @@ internal static class RobotReturn
         ResetRoute(robot, state);
         if (TryRouteHome(robot, state, out bool buildPending))
         {
+            state.CancelRoute();
             state.ReturnPath.Clear();
             state.ReturnUsingAlternate = false;
             return;
@@ -41,18 +42,19 @@ internal static class RobotReturn
 
     internal static void TryRetry(RobotVac robot, RobotRuntime state)
     {
-        if (!state.ReturnPath.Pending)
+        if (state.DeferringForFloorBuild || state.DeferringForDirtRoute || state.DetourPending)
         {
-            return;
+            state.CancelRoute();
         }
 
-        if (RobotFloorMap.IsFloorBuildPending(robot))
+        if (!state.ReturnPath.Pending)
         {
-            RobotFloorMap.StepPendingBuild(robot);
-            if (RobotFloorMap.IsFloorBuildPending(robot))
+            if (state.HasPendingRoute)
             {
-                return;
+                Repath(robot, state);
             }
+
+            return;
         }
 
         int currentRevision = RobotFloorMap.GetRevision(robot);

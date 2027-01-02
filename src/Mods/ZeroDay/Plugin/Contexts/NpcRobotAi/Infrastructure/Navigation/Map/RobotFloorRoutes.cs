@@ -40,7 +40,6 @@ internal static partial class RobotFloorMap
         DirtGrid? dirt = clean != null ? clean.Grid(robot.Level) : null;
         if (dirt == null)
         {
-            state.DeferringForFloorBuild = false;
             state.CancelRoute();
             state.TargetBlockId = -1;
             return false;
@@ -106,6 +105,7 @@ internal static partial class RobotFloorMap
     {
         if (!TryGetGrid(robot, out grid, out bool building, refreshDynamic: true) || grid == null)
         {
+            state.CancelRoute();
             state.DeferringForFloorBuild = building;
             if (building)
             {
@@ -113,11 +113,18 @@ internal static partial class RobotFloorMap
             }
             else
             {
-                state.CancelRoute();
                 state.TargetBlockId = -1;
             }
 
             return false;
+        }
+
+        if (
+            state.DetourPending
+            || (state.HasPendingRoute && state.RouteKind != RobotRouteKind.Cleaning)
+        )
+        {
+            state.CancelRoute();
         }
 
         return true;
@@ -669,10 +676,15 @@ internal static partial class RobotFloorMap
                 allowSync: false,
                 refreshDynamic: true
             )
-            || buildPending
             || grid == null
         )
         {
+            if (!buildPending)
+            {
+                state.CancelRoute();
+                state.TargetBlockId = -1;
+            }
+
             return false;
         }
 
@@ -695,8 +707,17 @@ internal static partial class RobotFloorMap
     )
     {
         DirtGrid? dirt = robot.sys != null ? robot.sys.Grid(robot.Level) : null;
-        if (dirt == null || state.TargetBlockId < 0)
+        int block = state.TargetBlockId;
+        if (
+            dirt == null
+            || block < 0
+            || block >= dirt.BlocksW * dirt.BlocksH
+            || dirt.BlockMean(block % dirt.BlocksW, block / dirt.BlocksW, out _, out _)
+                < state.CurrentMinDirt
+        )
         {
+            state.CancelRoute();
+            state.TargetBlockId = -1;
             return false;
         }
 
@@ -841,6 +862,7 @@ internal static partial class RobotFloorMap
             || grid == null
         )
         {
+            state.CancelRoute();
             return false;
         }
 
