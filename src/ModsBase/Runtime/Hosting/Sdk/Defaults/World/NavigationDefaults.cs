@@ -8,6 +8,16 @@ using DojinshiShop.ModsBase.Runtime.Hosting.Sdk.Defaults.Empty;
 
 namespace DojinshiShop.ModsBase.Runtime.Hosting.Sdk.Defaults.World;
 
+/// <summary>
+/// Default fail-closed no-op provider for <see cref="IFloorPlan"/>, <see cref="INavigation"/>,
+/// and <see cref="IDoors"/>.
+/// </summary>
+/// <remarks>
+/// v0.2.0 Implementation Contract: Replaced by
+/// <c>DojinshiShop.ModsBase.Adapters.Hshop.FloorPlanAdapter</c>, <c>NavigationAdapter</c>, and
+/// <c>DoorsAdapter</c> publishing revisioned keep-out areas, lifecycle-indexed obstacles, and door
+/// toggle intents.
+/// </remarks>
 internal sealed class NavigationDefaults : IFloorPlan, INavigation, IDoors
 {
     private static readonly NavigationDefaults Instance = new();

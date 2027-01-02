@@ -111,3 +111,17 @@ public readonly record struct Intent(NamespacedId Operation, Handle Actor, Handl
     public Handle Actor { get; } = Actor;
     public Handle Target { get; } = Target;
 }
+
+/// <summary>
+/// Decision returned by input routing and focus dispatch pipelines.
+/// </summary>
+/// <remarks>
+/// Shared across <c>World.IInspection.Route</c> (B04) and <c>Presentation.IInputFocus.Dispatch</c> (C05)
+/// so native inspect, remote, and modal input arbitration return one immutable value contract.
+/// </remarks>
+[StructLayout(LayoutKind.Auto)]
+public readonly record struct InputDecision(bool Consumed, NamespacedId? NextAction)
+{
+    public bool Consumed { get; } = Consumed;
+    public NamespacedId? NextAction { get; } = NextAction;
+}

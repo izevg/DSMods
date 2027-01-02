@@ -5,11 +5,16 @@ using System.Reflection;
 using BepInEx.Logging;
 using DojinshiShop.ModsBase.Domain.Sdk;
 using DojinshiShop.ModsBase.Domain.Sdk.Content;
+using DojinshiShop.ModsBase.Domain.Sdk.Engine;
 using DojinshiShop.ModsBase.Domain.Sdk.Events;
+using DojinshiShop.ModsBase.Domain.Sdk.Extras;
 using DojinshiShop.ModsBase.Domain.Sdk.Hosting;
 using DojinshiShop.ModsBase.Domain.Sdk.Leases;
 using DojinshiShop.ModsBase.Domain.Sdk.Pipelines;
+using DojinshiShop.ModsBase.Domain.Sdk.Presentation;
 using DojinshiShop.ModsBase.Domain.Sdk.Registries;
+using DojinshiShop.ModsBase.Domain.Sdk.Shop;
+using DojinshiShop.ModsBase.Domain.Sdk.World;
 using DojinshiShop.ModsBase.Runtime.Hosting.Sdk;
 using DojinshiShop.ModsBase.TestKit.Fixtures;
 using Xunit;
@@ -28,8 +33,24 @@ public sealed class DefaultPortsTests
         "DojinshiShop.ModsBase.Domain.Sdk.Engine",
     ];
 
+    private static readonly Type[] ExpectedNewPorts =
+    [
+        typeof(IEntityIndex),
+        typeof(ISurfaceStyles),
+        typeof(IMediaPlayback),
+        typeof(IShelfSigns),
+        typeof(IInputFocus),
+        typeof(IWorldEncounters),
+        typeof(IContentPacks),
+        typeof(IItemEditor),
+        typeof(ILiveCatalog),
+        typeof(IStorefront),
+        typeof(ISalesHistory),
+        typeof(IItemCustody),
+    ];
+
     [Fact]
-    public void AllEightyTwoDomainSdkPortsResolveToImmutableUnavailableDefaultsWithoutSideEffects()
+    public void AllNinetyFourDomainSdkPortsResolveToImmutableUnavailableDefaultsWithoutSideEffects()
     {
         Type[] portTypes = typeof(IProductCatalog)
             .Assembly.GetExportedTypes()
@@ -41,7 +62,17 @@ public sealed class DefaultPortsTests
             .OrderBy(static t => t.FullName, StringComparer.Ordinal)
             .ToArray();
 
-        Assert.Equal(82, portTypes.Length);
+        Assert.Equal(94, portTypes.Length);
+        foreach (Type added in ExpectedNewPorts)
+        {
+            Assert.Contains(added, portTypes);
+        }
+
+        Assert.Contains(typeof(ICardCollection), portTypes);
+        Assert.DoesNotContain(
+            portTypes,
+            static t => string.Equals(t.Name, "ICardInventory", StringComparison.Ordinal)
+        );
 
         using var log = new ManualLogSource("default-ports");
         using var cache = new TemporaryDirectory();
@@ -67,8 +98,58 @@ public sealed class DefaultPortsTests
             }
         }
 
-        Assert.Equal(272, totalProperties);
+        Assert.Equal(356, totalProperties);
         Assert.Empty(System.IO.Directory.GetFileSystemEntries(cache.Path));
+    }
+
+    [Fact]
+    public void TypedSettingsAndKeyedLeaseDefaultsReturnUnavailableWithoutThrowing()
+    {
+        using var log = new ManualLogSource("default-ports-extended");
+        using var cache = new TemporaryDirectory();
+        using var kernel = new SdkKernel(log, new Version(0, 1, 1), cache.Path);
+        using ModContext context = kernel.CreateContext(
+            "org.example.extended",
+            string.Empty,
+            loadIndex: 0,
+            trusted: false
+        );
+
+        ISettings settings = context.Services.Get(default(ServiceKey<ISettings>));
+        var intKey = new SettingKey<int>(
+            new NamespacedId("org.example", "volume"),
+            new NamespacedId("modsbase", "global"),
+            DefaultValue: 75,
+            LegacyAlias: "Audio/Volume",
+            RestartOnly: false
+        );
+
+        PortResult<int> read = settings.Read(intKey);
+        Assert.Equal(PortStatus.Unavailable, read.Status);
+        Assert.Equal(75, read.Value);
+        Assert.Equal(PortStatus.Unavailable, settings.Write(intKey, 50));
+
+        ISurfaceStyles surfaces = context.Services.Get(default(ServiceKey<ISurfaceStyles>));
+        PortResult<ILease?> surfaceLease = surfaces.Apply.TryAcquire(
+            new SurfaceSlot(new Handle(1, 1, 1), 0, new NamespacedId("game", "screen")),
+            default
+        );
+        Assert.Equal(PortStatus.Unavailable, surfaceLease.Status);
+        Assert.Null(surfaceLease.Value);
+
+        IShelfSigns signs = context.Services.Get(default(ServiceKey<IShelfSigns>));
+        PortResult<ILease?> signLease = signs.Preview.TryAcquire(
+            new SignAnchor(new Handle(1, 2, 1), 0, 0),
+            default
+        );
+        Assert.Equal(PortStatus.Unavailable, signLease.Status);
+        Assert.Null(signLease.Value);
+
+        ICounterLayout counter = context.Services.Get(default(ServiceKey<ICounterLayout>));
+        Assert.Equal(
+            PortStatus.Unavailable,
+            counter.Orient.Add(EventPriority.Normal, static (pose, next) => next(pose))
+        );
     }
 
     private static object VerifyPortResolvedAndUnavailable(IServiceRegistry services, Type portType)

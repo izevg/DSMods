@@ -33,12 +33,13 @@ internal sealed class EmptyDecorators<TContext, TResult> : IDecorators<TContext,
         PortStatus.Unavailable;
 }
 
-internal sealed class EmptyLeases<TRequest> : ILeaseBroker<Handle, TRequest>
+internal sealed class EmptyLeases<TKey, TRequest> : ILeaseBroker<TKey, TRequest>
+    where TKey : notnull
 {
-    internal static EmptyLeases<TRequest> Instance { get; } = new();
+    internal static EmptyLeases<TKey, TRequest> Instance { get; } = new();
 
     private EmptyLeases() { }
 
-    public PortResult<ILease?> TryAcquire(Handle key, TRequest request) =>
+    public PortResult<ILease?> TryAcquire(TKey key, TRequest request) =>
         new(PortStatus.Unavailable, null);
 }

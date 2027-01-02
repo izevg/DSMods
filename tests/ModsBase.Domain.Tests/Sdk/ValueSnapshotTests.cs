@@ -64,13 +64,50 @@ public sealed class ValueSnapshotTests
     }
 
     [Fact]
+    public void ExtendedSdkDtoSnapshotsIsolateCallerListsAndNormalizeStrings()
+    {
+        var id = new NamespacedId("org.example", "item");
+        var handle = new Handle(1, 4, 2);
+        var mutableDenoms = new List<int> { 1000, 5000, 10000 };
+        var mutableEntries = new List<EntityEntry>
+        {
+            new(handle, EntityRole.Product, id, new Pose(Vector3.Zero, 0f), true),
+        };
+        var mutableUpserts = new List<NamespacedId> { id };
+        var mutableOffers = new List<OfferItem>
+        {
+            new(id, id, null, true, false, new TextRef(id, string.Empty)),
+        };
+
+        var tillRow = new TillRow(CurrencyKind.Note, mutableDenoms, [new Pose(Vector3.One, 90f)]);
+        var entities = new EntitySnapshot(1, 3, mutableEntries);
+        var changes = new CatalogChangeSet(id, 1, mutableUpserts, [], true);
+        var offerList = new OfferList(id, id, mutableOffers);
+        var route = new StoreRoute(id, id, null, null!);
+
+        mutableDenoms[0] = 1;
+        mutableEntries.Clear();
+        mutableUpserts.Clear();
+        mutableOffers.Clear();
+
+        Assert.Equal([1000, 5000, 10000], tillRow.Denominations);
+        Assert.Single(entities.Entries);
+        Assert.Single(changes.Upserts);
+        Assert.Single(offerList.Offers);
+        Assert.Equal(string.Empty, route.SiteAddress);
+    }
+
+    [Fact]
     public void ValueStructsCompareScalarFieldsByValue()
     {
         var left = new Pose(new Vector3(1f, 2f, 3f), 45f);
         var right = new Pose(new Vector3(1f, 2f, 3f), 45f);
+        var pose3A = new Pose3(new Vector3(1f, 2f, 3f), Quaternion.Identity);
+        var pose3B = new Pose3(new Vector3(1f, 2f, 3f), Quaternion.Identity);
         var handle = new Handle(Epoch: 2, Slot: 7, Generation: 3);
 
         Assert.Equal(left, right);
+        Assert.Equal(pose3A, pose3B);
         Assert.Equal(new Handle(2, 7, 3), handle);
         Assert.NotEqual(new Handle(2, 7, 4), handle);
     }

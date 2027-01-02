@@ -22,5 +22,8 @@ internal static class Unavailable
     internal static IContentRegistry<TEntry> Registry<TEntry>() => EmptyRegistry<TEntry>.Instance;
 
     internal static ILeaseBroker<Handle, TRequest> Leases<TRequest>() =>
-        EmptyLeases<TRequest>.Instance;
+        EmptyLeases<Handle, TRequest>.Instance;
+
+    internal static ILeaseBroker<TKey, TRequest> Leases<TKey, TRequest>()
+        where TKey : notnull => EmptyLeases<TKey, TRequest>.Instance;
 }

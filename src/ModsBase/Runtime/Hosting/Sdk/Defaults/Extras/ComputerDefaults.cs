@@ -8,6 +8,15 @@ using DojinshiShop.ModsBase.Runtime.Hosting.Sdk.Defaults.Empty;
 
 namespace DojinshiShop.ModsBase.Runtime.Hosting.Sdk.Defaults.Extras;
 
+/// <summary>
+/// Default fail-closed no-op provider for <see cref="IPcLibraryCatalog"/>, <see cref="IMiniGames"/>,
+/// and <see cref="IPcGameSessions"/>.
+/// </summary>
+/// <remarks>
+/// v0.2.0 Implementation Contract: Replaced by
+/// <c>DojinshiShop.ModsBase.Adapters.Hshop.PcLibraryAdapter</c>, <c>MiniGamesAdapter</c>, and
+/// <c>PcGameSessionsAdapter</c> validating session handle generations and releasing UI resources on close.
+/// </remarks>
 internal sealed class ComputerDefaults : IPcLibraryCatalog, IMiniGames, IPcGameSessions
 {
     private static readonly ComputerDefaults Instance = new();

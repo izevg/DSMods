@@ -7,6 +7,16 @@ using DojinshiShop.ModsBase.Runtime.Hosting.Sdk.Defaults.Empty;
 
 namespace DojinshiShop.ModsBase.Runtime.Hosting.Sdk.Defaults.Content;
 
+/// <summary>
+/// Default fail-closed no-op provider for <see cref="IStories"/>, <see cref="IDialogues"/>,
+/// <see cref="IRomances"/>, and <see cref="ICinematics"/>.
+/// </summary>
+/// <remarks>
+/// v0.2.0 Implementation Contract: Replaced by
+/// <c>DojinshiShop.ModsBase.Adapters.Hshop.StoriesAdapter</c>, <c>DialoguesAdapter</c>,
+/// <c>RomancesAdapter</c>, and <c>CinematicsAdapter</c> projecting frozen narrative graphs once at
+/// profile attach with validated branch targets and teardown-safe cinematic playback.
+/// </remarks>
 internal sealed class NarrativeDefaults : IStories, IDialogues, IRomances, ICinematics
 {
     private static readonly NarrativeDefaults Instance = new();

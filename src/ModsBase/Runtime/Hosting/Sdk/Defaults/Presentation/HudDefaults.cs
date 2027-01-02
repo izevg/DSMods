@@ -8,6 +8,16 @@ using DojinshiShop.ModsBase.Runtime.Hosting.Sdk.Defaults.Empty;
 
 namespace DojinshiShop.ModsBase.Runtime.Hosting.Sdk.Defaults.Presentation;
 
+/// <summary>
+/// Default fail-closed no-op provider for <see cref="IHud"/>, <see cref="IReports"/>,
+/// and <see cref="ISpeech"/>.
+/// </summary>
+/// <remarks>
+/// v0.2.0 Implementation Contract: Replaced by
+/// <c>DojinshiShop.ModsBase.Adapters.Hshop.HudAdapter</c>, <c>ReportsAdapter</c>, and
+/// <c>SpeechAdapter</c> mounting anchored HUD widgets, daily report decorators, and indexed speech
+/// bubbles with owner-scoped teardown.
+/// </remarks>
 internal sealed class HudDefaults : IHud, IReports, ISpeech
 {
     private static readonly HudDefaults Instance = new();

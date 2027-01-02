@@ -8,6 +8,17 @@ using DojinshiShop.ModsBase.Runtime.Hosting.Sdk.Defaults.Empty;
 
 namespace DojinshiShop.ModsBase.Runtime.Hosting.Sdk.Defaults.Shop;
 
+/// <summary>
+/// Default fail-closed no-op provider for <see cref="IOrders"/> (B11), <see cref="IVending"/>,
+/// <see cref="IExpansion"/>, <see cref="IReputation"/>, and <see cref="ISimulation"/>.
+/// </summary>
+/// <remarks>
+/// v0.2.0 Implementation Contract: Replaced by
+/// <c>DojinshiShop.ModsBase.Adapters.Hshop.OrdersAdapter</c> (unified cart snapshots, validated
+/// <c>SetCartQty</c> edits, and offer validation across goods, furniture, and capsules with
+/// <c>finally</c>-safe request cleanup), <c>VendingAdapter</c>, <c>ExpansionAdapter</c>,
+/// <c>ReputationAdapter</c>, and <c>SimulationAdapter</c>.
+/// </remarks>
 internal sealed class OperationsDefaults : IOrders, IVending, IExpansion, IReputation, ISimulation
 {
     private static readonly OperationsDefaults Instance = new();
@@ -18,6 +29,10 @@ internal sealed class OperationsDefaults : IOrders, IVending, IExpansion, IReput
     ICommand<Purchase> IOrders.Place => Unavailable.Command<Purchase>();
     IDecorators<Purchase, int> IOrders.Delivery => Unavailable.Decorators<Purchase, int>();
     IEventSource<Change> IOrders.Delivered => Unavailable.Events<Change>();
+    IQuery<WorldKey, CartSnapshot> IOrders.Cart => Unavailable.Query<WorldKey, CartSnapshot>();
+    ICommand<CartEdit> IOrders.Edit => Unavailable.Command<CartEdit>();
+    IDecorators<OfferRequest, OfferVerdict> IOrders.Validate =>
+        Unavailable.Decorators<OfferRequest, OfferVerdict>();
 
     IContentRegistry<DrinkSpec> IVending.Drinks => Unavailable.Registry<DrinkSpec>();
     IQuery<Handle, IReadOnlyList<Item>> IVending.Contents =>

@@ -8,6 +8,15 @@ using DojinshiShop.ModsBase.Runtime.Hosting.Sdk.Defaults.Empty;
 
 namespace DojinshiShop.ModsBase.Runtime.Hosting.Sdk.Defaults.World;
 
+/// <summary>
+/// Default fail-closed no-op provider for <see cref="ICleaning"/>, <see cref="IRobotVacuums"/>,
+/// and <see cref="IUpkeep"/>.
+/// </summary>
+/// <remarks>
+/// v0.2.0 Implementation Contract: Replaced by
+/// <c>DojinshiShop.ModsBase.Adapters.Hshop.CleaningAdapter</c>, <c>RobotVacuumsAdapter</c>, and
+/// <c>UpkeepAdapter</c> indexing floor cells and robot handles cleanly without hot-path allocations.
+/// </remarks>
 internal sealed class MaintenanceDefaults : ICleaning, IRobotVacuums, IUpkeep
 {
     private static readonly MaintenanceDefaults Instance = new();
