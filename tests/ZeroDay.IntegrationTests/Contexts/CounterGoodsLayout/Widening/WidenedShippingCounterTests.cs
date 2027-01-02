@@ -702,6 +702,106 @@ public sealed class WidenedShippingCounterTests(ITestOutputHelper output)
         checkout.AssertSettled(formats.Length <= 4 ? formats.Length : checkout.VisibleCount);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void V011WidenedProfileMixedBasketWithTapestryRollStaysClearWithSneezeGuardToggle(
+        bool includeSneezeGuard
+    )
+    {
+        CounterSurface surface = WidenedShippingCounter.V011Surface(includeSneezeGuard);
+        using var checkout = new Checkout(
+            MixedFormats,
+            WidenedShippingCounter.MixedBasket(),
+            RegisterLayout.CounterView,
+            surfaceOverride: surface
+        );
+
+        checkout.Begin();
+        for (int frame = 0; frame < 90; frame++)
+        {
+            checkout.AssertVisibleClearance(expected: 8);
+            checkout.AdvanceFrame();
+        }
+
+        checkout.AssertSettled(expected: 8);
+        checkout.ScanAndSettle([0, 1, 2, 3, 4, 5, 6, 7]);
+        Assert.Equal(8, checkout.ScannedCount);
+        checkout.AssertSupportedRest(8);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void V011WidenedProfileRotatedGameAndCompanionsStayClearWithSneezeGuardToggle(
+        bool includeSneezeGuard
+    )
+    {
+        CounterSurface surface = WidenedShippingCounter.V011Surface(includeSneezeGuard);
+        CounterItemSpec[] measured = WidenedShippingCounter.MixedBasket();
+        // Rotated Game footprint (63 x 212 mm, upright height 302 mm) from §5.5 alongside Figure & Doujin.
+        var rotatedGame = new CounterItemSpec(
+            0,
+            CounterItemKind.UprightBox,
+            0.06293434f,
+            0.211964518f,
+            0.301964551f
+        );
+        using var checkout = new Checkout(
+            [
+                ProductFormat.Game,
+                ProductFormat.Figure,
+                ProductFormat.Doujin,
+                ProductFormat.Tapestry,
+            ],
+            [rotatedGame, measured[0], measured[5], measured[7]],
+            RegisterLayout.CounterView,
+            surfaceOverride: surface
+        );
+
+        checkout.Begin();
+        checkout.Settle();
+        checkout.AssertSettled(expected: 4);
+        checkout.ScanAndSettle([0, 1, 2, 3]);
+        Assert.Equal(4, checkout.ScannedCount);
+        checkout.AssertSupportedRest(4);
+    }
+
+    [Fact]
+    public void V011WidenedProfileKeepsScannedAndUnscannedGoodsClearOfProtrudingRackStock()
+    {
+        // Protruding merchandise hanging from the shifted right-side rack (+0.160 m from vanilla).
+        CounterPropObstacle[] rackStock =
+        [
+            new(
+                "RackStock/FX_RegisterCounter_slot_Peg124_0545",
+                0.610f,
+                0.960f,
+                -0.230f,
+                0.010f,
+                0.050f,
+                0.420f
+            ),
+        ];
+        CounterSurface surface = WidenedShippingCounter.V011Surface(
+            includeSneezeGuard: true,
+            extraObstacles: rackStock
+        );
+        using var checkout = new Checkout(
+            MixedFormats,
+            WidenedShippingCounter.MixedBasket(),
+            RegisterLayout.CounterView,
+            surfaceOverride: surface
+        );
+
+        checkout.Begin();
+        checkout.Settle();
+        checkout.AssertSettled(expected: 8);
+        checkout.ScanRapidly();
+        Assert.Equal(8, checkout.ScannedCount);
+        checkout.AssertSupportedRest(checkout.VisibleCount);
+    }
+
     private sealed class Checkout : IDisposable
     {
         private readonly CounterRuntimeHarness _harness;
@@ -714,14 +814,17 @@ public sealed class WidenedShippingCounterTests(ITestOutputHelper output)
         internal Checkout(
             ProductFormat[] formats,
             CounterItemSpec[]? measured = null,
-            RegisterLayout? layout = null
+            RegisterLayout? layout = null,
+            CounterSurface? surfaceOverride = null
         )
         {
             layout ??= RegisterLayout.CounterView;
-            Surface = WidenedShippingCounter.Surface(
-                (layout.goods.x, layout.goods.y),
-                (layout.bagging.x, layout.bagging.y)
-            );
+            Surface =
+                surfaceOverride
+                ?? WidenedShippingCounter.Surface(
+                    (layout.goods.x, layout.goods.y),
+                    (layout.bagging.x, layout.bagging.y)
+                );
             _harness = new CounterRuntimeHarness
             {
                 RegisterSurface = Surface,

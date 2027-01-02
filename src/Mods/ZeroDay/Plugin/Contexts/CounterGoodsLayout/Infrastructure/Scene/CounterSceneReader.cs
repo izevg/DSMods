@@ -20,6 +20,15 @@ internal static partial class CounterSceneReader
 
     private static readonly ConditionalWeakTable<Register, SurfaceCache> Surfaces = new();
 
+    private static readonly ConditionalWeakTable<Transform, RevisionStamp> UnitRevisions = new();
+
+    private static int s_globalUnitRevision;
+
+    private sealed class RevisionStamp
+    {
+        internal int Value;
+    }
+
     [StructLayout(LayoutKind.Auto)]
     private readonly record struct SurfaceInputs(
         Transform Unit,
@@ -30,7 +39,8 @@ internal static partial class CounterSceneReader
         Vector3 Clerk,
         RegisterLayout Layout,
         (float X, float Y) Goods,
-        (float X, float Y) Bagging
+        (float X, float Y) Bagging,
+        int UnitRevision
     );
 
     private sealed class SurfaceCache
@@ -57,12 +67,28 @@ internal static partial class CounterSceneReader
     private static List<Vector3> s_vertices = [];
     private static List<Vector3> s_normals = [];
 
+    internal static void InvalidateUnit(Transform? unit)
+    {
+        if (unit != null)
+        {
+            UnitRevisions.GetOrCreateValue(unit).Value++;
+        }
+    }
+
+    internal static void InvalidateAllUnits() => s_globalUnitRevision++;
+
+    private static int GetUnitRevision(Transform unit) =>
+        s_globalUnitRevision
+        + (UnitRevisions.TryGetValue(unit, out RevisionStamp stamp) ? stamp.Value : 0);
+
     internal static void ClearCache()
     {
         Surfaces.Clear();
+        s_globalUnitRevision++;
         s_vertices = [];
         s_normals = [];
         WalkStack.Clear();
+        RackStockStack.Clear();
         ColliderScratch.Clear();
         MergedObstacles.Clear();
         ObstacleListScratch.Clear();
@@ -99,6 +125,13 @@ internal static partial class CounterSceneReader
     {
         SurfaceInputs inputs = ReadSurfaceInputs(register, unit);
         SurfaceCache cache = Surfaces.GetOrCreateValue(register);
+        if (cache.Inputs.UnitRevision != inputs.UnitRevision)
+        {
+            cache.Meshes.Clear();
+            cache.Projections.Clear();
+            cache.Surface = null;
+        }
+
         cache.Observation++;
         CounterZoneBounds? support = MeasureTabletopSupport(cache, inputs);
         if (support is not { } bounds)
@@ -114,26 +147,7 @@ internal static partial class CounterSceneReader
             bounds.MinY - TabletopExpandMargin,
             bounds.MaxY + TabletopExpandMargin
         );
-
-        MergedObstacles.Clear();
-        CollectObstaclesRecursive(cache, inputs, unit, expanded, includeRoot: false);
-        if (inputs.ExternalStand != null)
-        {
-            CollectObstaclesRecursive(
-                cache,
-                inputs,
-                inputs.ExternalStand,
-                expanded,
-                includeRoot: true
-            );
-        }
-
-        ObstacleListScratch.Clear();
-        foreach (KeyValuePair<Transform, CounterPropObstacle> pair in MergedObstacles)
-        {
-            ObstacleListScratch.Add(pair.Value);
-        }
-
+        CollectUnitObstacles(cache, inputs, unit, expanded);
         PruneSceneCache(cache);
         if (
             inputs.Equals(cache.Inputs)
@@ -158,6 +172,33 @@ internal static partial class CounterSceneReader
         return cache.Surface;
     }
 
+    private static void CollectUnitObstacles(
+        SurfaceCache cache,
+        SurfaceInputs inputs,
+        Transform unit,
+        CounterZoneBounds expanded
+    )
+    {
+        MergedObstacles.Clear();
+        CollectObstaclesRecursive(cache, inputs, unit, expanded, includeRoot: false);
+        if (inputs.ExternalStand != null)
+        {
+            CollectObstaclesRecursive(
+                cache,
+                inputs,
+                inputs.ExternalStand,
+                expanded,
+                includeRoot: true
+            );
+        }
+
+        ObstacleListScratch.Clear();
+        foreach (KeyValuePair<Transform, CounterPropObstacle> pair in MergedObstacles)
+        {
+            ObstacleListScratch.Add(pair.Value);
+        }
+    }
+
     private static SurfaceInputs ReadSurfaceInputs(Register register, Transform unit)
     {
         Transform? externalStand =
@@ -174,7 +215,8 @@ internal static partial class CounterSceneReader
             register.ToClerk,
             layout,
             (layout.goods.x, layout.goods.y),
-            (layout.bagging.x, layout.bagging.y)
+            (layout.bagging.x, layout.bagging.y),
+            GetUnitRevision(unit)
         );
     }
 

@@ -25,7 +25,7 @@ namespace DojinshiShop.ZeroDay.IntegrationTests;
 /// in-memory Unity component and transform table so .NET 8 tests verify the
 /// real production bytecode.
 /// </summary>
-internal sealed class CounterRuntimeHarness : UnitySceneFixture
+internal sealed partial class CounterRuntimeHarness : UnitySceneFixture
 {
     [StructLayout(LayoutKind.Auto)]
     internal readonly record struct MoveGoCall(
@@ -457,7 +457,10 @@ internal sealed class CounterRuntimeHarness : UnitySceneFixture
                 if (replacement is not null)
                 {
                     instruction.Operand = dmd.Module.ImportReference(replacement);
-                    if (instruction.OpCode == OpCodes.Callvirt)
+                    if (
+                        instruction.OpCode == OpCodes.Callvirt
+                        || instruction.OpCode == OpCodes.Newobj
+                    )
                     {
                         instruction.OpCode = OpCodes.Call;
                     }
@@ -494,7 +497,8 @@ internal sealed class CounterRuntimeHarness : UnitySceneFixture
 
         MethodInfo? direct =
             ResolveDirectStub(typeName, name, target.Parameters.Count)
-            ?? ResolveHotPathStub(typeName, name, target.Parameters.Count);
+            ?? ResolveHotPathStub(typeName, name, target.Parameters.Count)
+            ?? ResolveWideningStub(target, typeName, name);
         if (direct is not null)
         {
             return direct;
@@ -516,7 +520,16 @@ internal sealed class CounterRuntimeHarness : UnitySceneFixture
                 or "DojinshiShop.ZeroDay.Contexts.CounterGoodsLayout.CounterUnderpassMove"
                 or "DojinshiShop.ZeroDay.Contexts.CounterGoodsLayout.CounterProductGeometry"
                 or "DojinshiShop.ZeroDay.Contexts.CounterGoodsLayout.RegisterCounterWidth"
-                or "DojinshiShop.ZeroDay.Contexts.CounterGoodsLayout.RegisterCounterWidth/Change"
+                or "DojinshiShop.ZeroDay.Contexts.CounterGoodsLayout.RegisterCounterWidth/PositionChange"
+                or "DojinshiShop.ZeroDay.Contexts.CounterGoodsLayout.RegisterCounterWidth/PendingSlotRestore"
+                or "DojinshiShop.ZeroDay.Contexts.CounterGoodsLayout.RegisterCounterWidth/AppliedUnit"
+                or "DojinshiShop.ZeroDay.Contexts.CounterGoodsLayout.RegisterCounterMeshAdapter"
+                or "DojinshiShop.ZeroDay.Contexts.CounterGoodsLayout.RegisterCounterMeshAdapter/CacheKey"
+                or "DojinshiShop.ZeroDay.Contexts.CounterGoodsLayout.RegisterCounterMeshAdapter/MeshLease"
+                or "DojinshiShop.ZeroDay.Contexts.CounterGoodsLayout.RegisterCounterMeshAdapter/CachedMesh"
+                or "DojinshiShop.ZeroDay.Contexts.CounterGoodsLayout.RegisterPeripheralLayout"
+                or "DojinshiShop.ZeroDay.Contexts.CounterGoodsLayout.RegisterPeripheralLayout/PlannedMove"
+                or "DojinshiShop.ZeroDay.Contexts.CounterGoodsLayout.RegisterPeripheralLayout/PartFootprint"
                 or "DojinshiShop.ZeroDay.Contexts.ProtonPerf.RegisterHotPathPatch"
                 or "DojinshiShop.ZeroDay.Contexts.ProtonPerf.StockRebuildPatch"
                 or "DojinshiShop.ZeroDay.Contexts.NpcRobotAi.StaffRestock"
@@ -594,7 +607,7 @@ internal sealed class CounterRuntimeHarness : UnitySceneFixture
         {
             ("UnityEngine.GameObject", "get_activeInHierarchy", 0) => Stub(nameof(StubIsActive)),
             ("UnityEngine.GameObject", "get_layer", 0) => Stub(nameof(StubLayer)),
-            ("UnityEngine.Object", "get_name", 0) => Stub(nameof(StubName)),
+            ("UnityEngine.Object", "get_name", 0) => Stub(nameof(StubObjectGetName)),
             ("UnityEngine.Object", nameof(UnityEngine.Object.GetInstanceID), 0) => Stub(
                 nameof(StubId)
             ),
@@ -642,7 +655,7 @@ internal sealed class CounterRuntimeHarness : UnitySceneFixture
             ("UnityEngine.Renderer", "get_enabled", 0) => Stub(nameof(StubRendererEnabled)),
             ("UnityEngine.Renderer", "set_enabled", 1) => Stub(nameof(StubSetRendererEnabled)),
             ("UnityEngine.Renderer", "get_bounds" or "get_localBounds", 0) => Stub(
-                nameof(StubRendererBounds)
+                nameof(StubWideningRendererBounds)
             ),
             ("UnityEngine.LODGroup", "get_enabled", 0) => Stub(nameof(StubLodEnabled)),
             ("UnityEngine.LODGroup", nameof(LODGroup.GetLODs), 0) => Stub(nameof(StubGetLods)),
@@ -812,7 +825,7 @@ internal sealed class CounterRuntimeHarness : UnitySceneFixture
     private static Vector3 StubStationForward(Station mat) =>
         StubForward(StubComponentGetTransform(mat));
 
-    private static void StubSyncTransforms() { }
+    private static void StubSyncTransforms() => Current.SyncTransformsCount++;
 
     private static double StubRealtime() => Current.Frame / 60d;
 

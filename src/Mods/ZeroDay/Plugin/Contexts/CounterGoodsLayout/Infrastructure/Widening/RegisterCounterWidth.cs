@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 using BepInEx.Configuration;
+using DojinshiShop.ZeroDay.Domain.CounterGoodsLayout;
 using Hshop;
 using Hshop.Game;
 using Hshop.UI.ViewModels;
@@ -12,11 +14,12 @@ namespace DojinshiShop.ZeroDay.Contexts.CounterGoodsLayout;
 
 internal static class RegisterCounterWidth
 {
-    private const float WidthScale = 1.22f;
-    private const float EquipmentOffset = 0.12f;
     private const string BodyName = "FX_RegisterCounter_Body";
+    private const float UnitScaleTolerance = 0.001f;
+    private const float AxisAlignmentMinimum = 0.99f;
 
-    private static readonly Dictionary<Transform, List<Change>> Units = [];
+    private static readonly Dictionary<Transform, AppliedUnit> Units = [];
+    private static readonly Dictionary<Transform, PendingSlotRestore> PendingRestoredSlots = [];
 
     internal static ConfigEntry<bool>? Enabled { get; set; }
 
@@ -27,42 +30,105 @@ internal static class RegisterCounterWidth
     );
 
     [StructLayout(LayoutKind.Auto)]
-    private readonly record struct Change(
-        Transform Part,
-        Vector3 Original,
-        Vector3 Written,
-        bool Scale
-    )
+    private readonly record struct PositionChange(Transform Part, Vector3 Original, Vector3 Written)
     {
-        private Transform Part { get; } = Part;
-        private Vector3 Original { get; } = Original;
-        private Vector3 Written { get; } = Written;
-        private bool Scale { get; } = Scale;
-
         internal void Restore()
         {
-            if (Part == null)
-            {
-                return;
-            }
-
-            if (Scale && Part.localScale.Equals(Written))
-            {
-                Part.localScale = Original;
-            }
-            else if (!Scale && Part.localPosition.Equals(Written))
+            if (Part != null && Part.localPosition.Equals(Written))
             {
                 Part.localPosition = Original;
             }
         }
     }
 
+    private sealed class PendingSlotRestore(
+        List<ShelfSlot> slots,
+        Dictionary<ShelfSlot, Vector3> previousPositions
+    )
+    {
+        internal List<ShelfSlot> Slots { get; } = slots;
+        internal Dictionary<ShelfSlot, Vector3> PreviousPositions { get; } = previousPositions;
+    }
+
+    private sealed class AppliedUnit(
+        Transform unit,
+        MeshFilter filter,
+        Mesh? originalFilterMesh,
+        MeshCollider? collider,
+        Mesh? originalColliderMesh,
+        RegisterCounterMeshAdapter.MeshLease meshLease,
+        List<PositionChange> positions,
+        List<ShelfSlot> movedSlots
+    )
+    {
+        internal Transform Unit { get; } = unit;
+        internal MeshFilter Filter { get; } = filter;
+        internal Mesh? OriginalFilterMesh { get; } = originalFilterMesh;
+        internal MeshCollider? Collider { get; } = collider;
+        internal Mesh? OriginalColliderMesh { get; } = originalColliderMesh;
+        internal RegisterCounterMeshAdapter.MeshLease MeshLease { get; } = meshLease;
+        internal List<PositionChange> Positions { get; } = positions;
+        internal List<ShelfSlot> MovedSlots { get; } = movedSlots;
+
+        internal PendingSlotRestore CapturePendingSlots()
+        {
+            var previous = new Dictionary<ShelfSlot, Vector3>(MovedSlots.Count);
+            for (int i = 0; i < MovedSlots.Count; i++)
+            {
+                ShelfSlot slot = MovedSlots[i];
+                if (slot != null)
+                {
+                    previous[slot] = slot.transform.position;
+                }
+            }
+
+            return new PendingSlotRestore(MovedSlots, previous);
+        }
+
+        internal void Restore(
+            bool deferMeshRetire,
+            bool markSlotsDirty,
+            bool releaseMeshLease = true
+        )
+        {
+            for (int i = Positions.Count - 1; i >= 0; i--)
+            {
+                Positions[i].Restore();
+            }
+
+            if (Filter != null && ReferenceEquals(Filter.sharedMesh, MeshLease.WidenedMesh))
+            {
+                Filter.sharedMesh = OriginalFilterMesh;
+            }
+
+            if (Collider != null && ReferenceEquals(Collider.sharedMesh, MeshLease.WidenedMesh))
+            {
+                Collider.sharedMesh = OriginalColliderMesh;
+            }
+
+            if (releaseMeshLease)
+            {
+                RegisterCounterMeshAdapter.Release(MeshLease.Key, deferMeshRetire);
+            }
+
+            if (markSlotsDirty)
+            {
+                MarkSlotsDirty(MovedSlots);
+            }
+
+            if (Unit != null)
+            {
+                CounterSceneReader.InvalidateUnit(Unit);
+            }
+        }
+    }
+
     internal static void BeforeApply(Transform unit)
     {
-        if (unit != null && Units.TryGetValue(unit, out List<Change> changes))
+        if (unit != null && Units.Remove(unit, out AppliedUnit applied))
         {
-            Restore(changes);
-            Units.Remove(unit);
+            PendingRestoredSlots[unit] = applied.CapturePendingSlots();
+            applied.Restore(deferMeshRetire: true, markSlotsDirty: false);
         }
     }
 
@@ -70,55 +136,123 @@ internal static class RegisterCounterWidth
     {
         if (!__runOriginal || Enabled?.Value != true || unit == null || mat == null)
         {
+            FlushPendingSlots(unit);
+            RegisterCounterMeshAdapter.PruneUnused();
             return;
         }
 
-        Transform body = unit.Find(BodyName);
-        if (body == null)
+        bool applied = false;
+        try
         {
-            return;
+            applied = TryApplyToUnit(unit, mat);
         }
-
-        var changes = new List<Change>();
-        Units.Add(unit, changes);
-        Vector3 right = Vector3.Cross(mat.Forward, Vector3.up).normalized;
-        Vector3 axis = body.InverseTransformDirection(right);
-        Vector3 scale = body.localScale;
-        if (Mathf.Abs(axis.x) >= Mathf.Abs(axis.z))
+        finally
         {
-            scale.x *= WidthScale;
-        }
-        else
-        {
-            scale.z *= WidthScale;
-        }
-
-        changes.Add(new Change(body, body.localScale, scale, Scale: true));
-        body.localScale = scale;
-        Vector3 shift = unit.InverseTransformVector(-right * EquipmentOffset);
-        for (int i = 0; i < unit.childCount; i++)
-        {
-            Transform part = unit.GetChild(i);
-            string name = part.name;
-            string? stationId = part.TryGetComponent<Station>(out var station)
-                ? station.stationId
-                : null;
-            bool printer =
-                IsPrinterPart(name)
-                || string.Equals(stationId, "receipt_printer", StringComparison.Ordinal);
-            if (
-                printer
-                || MovesWithScanner(name)
-                || stationId is "pos_screen" or "register_scanner"
-            )
+            if (!applied)
             {
-                Vector3 position = part.localPosition + (printer ? -shift : shift);
-                changes.Add(new Change(part, part.localPosition, position, Scale: false));
-                part.localPosition = position;
+                FlushPendingSlots(unit);
+                RegisterCounterMeshAdapter.PruneUnused();
             }
         }
+    }
 
-        Physics.SyncTransforms();
+    private static bool TryApplyToUnit(Transform unit, Station mat)
+    {
+        if (
+            !TryResolveTargetBody(
+                unit,
+                mat,
+                out Transform? body,
+                out Vector3 right,
+                out Vector3 clerk
+            )
+            || !TryResolveBodyAxis(body!, right, out int axisIndex, out int rightAxisSign)
+            || !RegisterCounterMeshAdapter.TryAcquireWidenedMesh(
+                body!,
+                axisIndex,
+                rightAxisSign,
+                out MeshFilter? filter,
+                out MeshCollider? collider,
+                out Mesh? originalFilterMesh,
+                out Mesh? originalColliderMesh,
+                out RegisterCounterMeshAdapter.MeshLease meshLease
+            )
+        )
+        {
+            return false;
+        }
+
+        return TryCommitLeasedUnit(
+            unit,
+            body!,
+            mat,
+            right,
+            clerk,
+            rightAxisSign,
+            filter!,
+            originalFilterMesh,
+            collider,
+            originalColliderMesh,
+            meshLease
+        );
+    }
+
+    private static bool TryCommitLeasedUnit(
+        Transform unit,
+        Transform body,
+        Station mat,
+        Vector3 right,
+        Vector3 clerk,
+        int rightAxisSign,
+        MeshFilter filter,
+        Mesh? originalFilterMesh,
+        MeshCollider? collider,
+        Mesh? originalColliderMesh,
+        RegisterCounterMeshAdapter.MeshLease meshLease
+    )
+    {
+        bool committed = false;
+        try
+        {
+            (float Min, float Max) tabletopRightSpan = ToRightAxisSpan(
+                meshLease.TabletopAxisSpan,
+                rightAxisSign
+            );
+            if (
+                !RegisterPeripheralLayout.ValidateClearance(
+                    unit,
+                    body,
+                    mat,
+                    right,
+                    clerk,
+                    tabletopRightSpan
+                )
+            )
+            {
+                return false;
+            }
+
+            CommitUnit(
+                unit,
+                mat,
+                right,
+                filter,
+                originalFilterMesh,
+                collider,
+                originalColliderMesh,
+                meshLease
+            );
+            committed = true;
+            return true;
+        }
+        finally
+        {
+            if (!committed)
+            {
+                RegisterCounterMeshAdapter.Release(meshLease.Key, deferRetire: false);
+                RegisterCounterMeshAdapter.PruneUnused();
+            }
+        }
     }
 
     internal static void AfterCamera(RegisterMode __instance, ref float fov, bool __runOriginal)
@@ -138,62 +272,287 @@ internal static class RegisterCounterWidth
 
     internal static void OnSceneUnloaded(Scene scene)
     {
-        foreach (var pair in Units)
+        List<Transform>? obsolete = null;
+        foreach (KeyValuePair<Transform, AppliedUnit> pair in Units)
         {
             if (pair.Key == null || pair.Key.gameObject.scene == scene)
             {
-                Restore(pair.Value);
+                pair.Value.Restore(deferMeshRetire: false, markSlotsDirty: true);
+                obsolete ??= [];
+                obsolete.Add(pair.Key!);
             }
         }
 
-        PruneUnloadedUnits(scene);
-    }
-
-    private static void PruneUnloadedUnits(Scene scene)
-    {
-        var obsolete = new List<Transform>();
-        foreach (Transform unit in Units.Keys)
+        if (obsolete is not null)
         {
-            if (unit == null || unit.gameObject.scene == scene)
+            for (int i = 0; i < obsolete.Count; i++)
             {
-                obsolete.Add(unit!);
+                Units.Remove(obsolete[i]);
+                PendingRestoredSlots.Remove(obsolete[i]);
             }
         }
 
-        foreach (Transform unit in obsolete)
-        {
-            Units.Remove(unit);
-        }
+        PrunePendingSlotsForScene(scene);
+        RegisterCounterMeshAdapter.PruneUnused();
     }
 
     internal static void RestoreAll()
     {
-        foreach (List<Change> changes in Units.Values)
+        foreach (AppliedUnit applied in Units.Values)
         {
-            Restore(changes);
+            applied.Restore(deferMeshRetire: false, markSlotsDirty: true);
         }
 
         Units.Clear();
+        foreach (PendingSlotRestore pending in PendingRestoredSlots.Values)
+        {
+            MarkSlotsDirty(pending.Slots);
+        }
+
+        PendingRestoredSlots.Clear();
+        RegisterCounterMeshAdapter.ClearAll();
+        CounterSceneReader.InvalidateAllUnits();
     }
 
-    private static void Restore(List<Change> changes)
+    [SuppressMessage(
+        "Design",
+        "CA1031",
+        Justification = "Partial widening must roll back atomically on any Unity exception."
+    )]
+    private static void CommitUnit(
+        Transform unit,
+        Station mat,
+        Vector3 right,
+        MeshFilter filter,
+        Mesh? originalFilterMesh,
+        MeshCollider? collider,
+        Mesh? originalColliderMesh,
+        RegisterCounterMeshAdapter.MeshLease meshLease
+    )
     {
-        for (int i = changes.Count - 1; i >= 0; i--)
+        List<RegisterPeripheralLayout.PlannedMove> planned =
+            RegisterPeripheralLayout.PlanDirectChildMoves(unit, mat, right);
+        var positions = new List<PositionChange>(planned.Count);
+        List<ShelfSlot> movedSlots = RegisterPeripheralLayout.CollectMovedShelfSlots(planned);
+        var applied = new AppliedUnit(
+            unit,
+            filter,
+            originalFilterMesh,
+            collider,
+            originalColliderMesh,
+            meshLease,
+            positions,
+            movedSlots
+        );
+
+        try
         {
-            changes[i].Restore();
+            filter.sharedMesh = meshLease.WidenedMesh;
+            if (collider != null)
+            {
+                collider.sharedMesh = meshLease.WidenedMesh;
+            }
+
+            for (int i = 0; i < planned.Count; i++)
+            {
+                RegisterPeripheralLayout.PlannedMove move = planned[i];
+                positions.Add(
+                    new PositionChange(move.Part, move.Part.localPosition, move.TargetLocalPosition)
+                );
+                move.Part.localPosition = move.TargetLocalPosition;
+            }
+
+            Units.Add(unit, applied);
+            PendingRestoredSlots.Remove(unit, out PendingSlotRestore? pending);
+            MarkChangedSlotsDirty(movedSlots, pending);
+            Physics.SyncTransforms();
+            CounterSceneReader.InvalidateUnit(unit);
+            RegisterCounterMeshAdapter.PruneUnused();
+        }
+        catch (Exception)
+        {
+            Units.Remove(unit);
+            applied.Restore(deferMeshRetire: false, markSlotsDirty: false, releaseMeshLease: false);
+            throw;
         }
     }
 
-    private static bool MovesWithScanner(string name) =>
-        name.Contains("_POS", StringComparison.OrdinalIgnoreCase)
-        || name.Contains("_Scanner", StringComparison.OrdinalIgnoreCase)
-        || name.Contains("_register_scanner", StringComparison.OrdinalIgnoreCase)
-        || name.StartsWith("cab_pos", StringComparison.Ordinal)
-        || name.StartsWith("cab_scan", StringComparison.Ordinal);
+    private static void FlushPendingSlots(Transform? unit)
+    {
+        if (unit != null && PendingRestoredSlots.Remove(unit, out PendingSlotRestore pending))
+        {
+            MarkSlotsDirty(pending.Slots);
+        }
+    }
 
-    private static bool IsPrinterPart(string name) =>
-        name.Contains("_Printer", StringComparison.OrdinalIgnoreCase)
-        || name.Contains("_receipt_printer", StringComparison.OrdinalIgnoreCase)
-        || name.StartsWith("cab_prn", StringComparison.Ordinal)
-        || name.StartsWith("cab_printer", StringComparison.Ordinal);
+    private static void PrunePendingSlotsForScene(Scene scene)
+    {
+        List<Transform>? obsolete = null;
+        foreach (KeyValuePair<Transform, PendingSlotRestore> pair in PendingRestoredSlots)
+        {
+            if (pair.Key == null || pair.Key.gameObject.scene == scene)
+            {
+                MarkSlotsDirty(pair.Value.Slots);
+                obsolete ??= [];
+                obsolete.Add(pair.Key!);
+            }
+        }
+
+        if (obsolete is null)
+        {
+            return;
+        }
+
+        for (int i = 0; i < obsolete.Count; i++)
+        {
+            PendingRestoredSlots.Remove(obsolete[i]);
+        }
+    }
+
+    private static void MarkChangedSlotsDirty(
+        List<ShelfSlot> movedSlots,
+        PendingSlotRestore? pending
+    )
+    {
+        if (pending is null)
+        {
+            MarkSlotsDirty(movedSlots);
+            return;
+        }
+
+        var currentSet = new HashSet<ShelfSlot>();
+        for (int i = 0; i < movedSlots.Count; i++)
+        {
+            ShelfSlot slot = movedSlots[i];
+            if (slot == null)
+            {
+                continue;
+            }
+
+            currentSet.Add(slot);
+            if (
+                !pending.PreviousPositions.TryGetValue(slot, out Vector3 previous)
+                || !slot.transform.position.Equals(previous)
+            )
+            {
+                StockBatcher.Dirty(slot);
+            }
+        }
+
+        for (int i = 0; i < pending.Slots.Count; i++)
+        {
+            ShelfSlot oldSlot = pending.Slots[i];
+            if (oldSlot != null && !currentSet.Contains(oldSlot))
+            {
+                StockBatcher.Dirty(oldSlot);
+            }
+        }
+    }
+
+    private static bool TryResolveTargetBody(
+        Transform unit,
+        Station mat,
+        out Transform? body,
+        out Vector3 right,
+        out Vector3 clerk
+    )
+    {
+        body = null;
+        right = default;
+        clerk = default;
+
+        if (
+            unit.name.Contains("RegisterSmall", StringComparison.OrdinalIgnoreCase)
+            || (mat.transform.parent != null && !ReferenceEquals(mat.transform.parent, unit))
+            || HasIncompatibleCustomMoves(RegisterLayout.Current)
+        )
+        {
+            return false;
+        }
+
+        body = unit.Find(BodyName);
+        if (body == null || !IsUnitScale(body.localScale))
+        {
+            return false;
+        }
+
+        Vector3 forward = mat.Forward;
+        right = Vector3.Cross(forward, Vector3.up).normalized;
+        clerk = -forward;
+        return right.sqrMagnitude >= 0.5f;
+    }
+
+    private static bool TryResolveBodyAxis(
+        Transform body,
+        Vector3 rightWorld,
+        out int axisIndex,
+        out int rightAxisSign
+    )
+    {
+        Vector3 axis = body.InverseTransformDirection(rightWorld).normalized;
+        float ax = Mathf.Abs(axis.x);
+        float az = Mathf.Abs(axis.z);
+        if (ax >= az && ax >= AxisAlignmentMinimum)
+        {
+            axisIndex = 0;
+            rightAxisSign = axis.x < 0f ? -1 : 1;
+            return true;
+        }
+
+        if (az > ax && az >= AxisAlignmentMinimum)
+        {
+            axisIndex = 2;
+            rightAxisSign = axis.z < 0f ? -1 : 1;
+            return true;
+        }
+
+        axisIndex = 0;
+        rightAxisSign = 0;
+        return false;
+    }
+
+    private static (float Min, float Max) ToRightAxisSpan(
+        (float Min, float Max) localSpan,
+        int rightAxisSign
+    ) => rightAxisSign < 0 ? (-localSpan.Max, -localSpan.Min) : (localSpan.Min, localSpan.Max);
+
+    private static bool IsUnitScale(Vector3 scale) =>
+        Mathf.Abs(scale.x - 1f) <= UnitScaleTolerance
+        && Mathf.Abs(scale.y - 1f) <= UnitScaleTolerance
+        && Mathf.Abs(scale.z - 1f) <= UnitScaleTolerance;
+
+    private static bool HasIncompatibleCustomMoves(RegisterLayout? layout)
+    {
+        if (layout?.moves is not { Length: > 0 } moves)
+        {
+            return false;
+        }
+
+        for (int i = 0; i < moves.Length; i++)
+        {
+            RegisterLayout.Move move = moves[i];
+            if (
+                Mathf.Abs(move.yaw) > 0.01f
+                || Mathf.Abs(move.lean) > 0.01f
+                || move.by.sqrMagnitude > 1e-6f
+            )
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static void MarkSlotsDirty(List<ShelfSlot> slots)
+    {
+        for (int i = 0; i < slots.Count; i++)
+        {
+            ShelfSlot slot = slots[i];
+            if (slot != null)
+            {
+                StockBatcher.Dirty(slot);
+            }
+        }
+    }
 }
