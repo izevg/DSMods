@@ -21,27 +21,27 @@ internal static partial class RobotDrive
 
     private const float MaxWipeDwellSeconds = 1.25f;
 
-    private static bool IsPendingNavigation(RobotRuntime state) =>
+    private static bool IsDeferred(RobotRuntime state) =>
         state.ReturnPath.Pending
         || state.DeferringForFloorBuild
         || state.DeferringForDirtRoute
-        || state.DetourPending
-        || state.HasPendingRoute;
+        || state.DetourPending;
+
+    private static bool IsPendingNavigation(RobotRuntime state) =>
+        IsDeferred(state) || state.HasPendingRoute;
 
     internal static bool Advance(RobotVac robot, RobotRuntime state, float dt, bool reverse)
     {
-        if (dt <= 0f || IsPendingNavigation(state))
+        if (dt <= 0f || !RobotFloorMap.StepPendingBuild(robot) || IsDeferred(state))
         {
             return false;
         }
 
-        if (RobotFloorMap.IsFloorBuildPending(robot))
+        // A standalone Drive can encounter a job without its usual tick continuation.
+        if (state.HasPendingRoute)
         {
-            RobotFloorMap.StepPendingBuild(robot);
-            if (RobotFloorMap.IsFloorBuildPending(robot))
-            {
-                return false;
-            }
+            RobotVacLifetime.ResumeNavigation(robot, state);
+            return false;
         }
 
         if (robot.corner >= robot.corners.Count)
@@ -358,21 +358,21 @@ internal static partial class RobotDrive
         );
         robot.stuckT = state.Progress.StalledSeconds;
 
-        if (
-            blocked
-            && robot.mode == RobotVac.Mode.Cleaning
-            && state.TargetBlockId >= 0
-            && RobotFloorMap.TryRerouteCleaningDetour(
+        if (blocked && robot.mode == RobotVac.Mode.Cleaning && state.TargetBlockId >= 0)
+        {
+            bool rerouted = RobotFloorMap.TryRerouteCleaningDetour(
                 robot,
                 state,
                 pos,
                 goal,
                 allowTransientMark: !state.MidRouteDetourAttempted
                     && state.Progress.BlockedSeconds >= 0.20f
-            )
-        )
-        {
-            return false;
+            );
+            if (rerouted || state.TargetBlockId < 0)
+            {
+                // A mopped block needs a fresh pick, not a skip at the old stand.
+                return !rerouted;
+            }
         }
 
         if (robot.mode == RobotVac.Mode.Cleaning && state.Progress.IsCleaningBlocked)

@@ -193,7 +193,8 @@ internal static partial class RobotFloorMap
             return true;
         }
 
-        return TryGetGrid(robot, out RobotFloorGrid? grid, out _, allowSync: false) && grid != null;
+        TryGetGrid(robot, out _, out bool building);
+        return !building;
     }
 
     internal static bool TryGetGrid(RobotVac robot, out RobotFloorGrid? grid) =>
@@ -224,6 +225,12 @@ internal static partial class RobotFloorMap
         DirtGrid? dirtGrid = clean.Grid(level);
         if (dirtGrid == null)
         {
+            if (s_ownerCaches.TryGetValue(clean, out OwnerCache? owner))
+            {
+                owner.Levels.Remove(level);
+                owner.Budget.ClearLevel(level);
+            }
+
             grid = null;
             return false;
         }
@@ -304,9 +311,12 @@ internal static partial class RobotFloorMap
                 return cache.Grid;
             }
         }
-        else
+        else if (cache.IsBuildPending)
         {
+            // The stage reverted before its replacement grid was published.
+            cache.PendingBuild = null;
             cache.WaitingForBuildBudget = false;
+            owner.Budget.ClearLevel(level);
         }
 
         // Every consumer needs the frame's verified snapshot. An event can invalidate it

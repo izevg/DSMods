@@ -95,6 +95,7 @@ internal sealed class RobotRuntime
         Route = null;
         WaitingDirt = null;
         BudgetParticipant.Cancel();
+        DeferringForFloorBuild = false;
         DeferringForDirtRoute = false;
         DeferringForDetour = false;
     }
@@ -273,7 +274,6 @@ internal sealed class RobotRuntime
         BrushApproach.Clear();
         JoiningFloorGrid = false;
         RetreatingToSafePose = false;
-        DeferringForFloorBuild = false;
         DeferredPickJustOccurred = false;
         ManualStartPending = false;
         ManualStartQueuedThisToggle = false;

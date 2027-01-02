@@ -31,17 +31,22 @@ internal static class RobotReplayFixtures
     )
     {
         var grid = new RobotFloorGrid(originX, originY, width, height);
+        PopulateOpenFloor(grid);
+        return grid;
+    }
+
+    internal static void PopulateOpenFloor(RobotFloorGrid grid)
+    {
         grid.BeginStaticBuild();
-        for (int cy = 0; cy < height; cy++)
+        for (int cy = 0; cy < grid.Height; cy++)
         {
-            for (int cx = 0; cx < width; cx++)
+            for (int cx = 0; cx < grid.Width; cx++)
             {
                 grid.SetFloorSupport(cx, cy, true);
             }
         }
 
         grid.FinalizeStaticErosion();
-        return grid;
     }
 
     internal static void SeedBlock(DirtGrid grid, int bx, int by, float dirtValue)
