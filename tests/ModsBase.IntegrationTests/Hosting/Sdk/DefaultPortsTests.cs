@@ -1,5 +1,4 @@
 using System;
-using System.Collections;
 using System.Linq;
 using System.Reflection;
 using BepInEx.Logging;
@@ -150,6 +149,21 @@ public sealed class DefaultPortsTests
             PortStatus.Unavailable,
             counter.Orient.Add(EventPriority.Normal, static (pose, next) => next(pose))
         );
+
+        IInputFocus focus = context.Services.Get(default(ServiceKey<IInputFocus>));
+        int focusCalls = 0;
+        Assert.Equal(
+            PortStatus.Unavailable,
+            focus.Dispatch.Add(
+                EventPriority.Normal,
+                (action, next) =>
+                {
+                    focusCalls++;
+                    return next(action);
+                }
+            )
+        );
+        Assert.Equal(0, focusCalls);
     }
 
     private static object VerifyPortResolvedAndUnavailable(IServiceRegistry services, Type portType)
@@ -179,7 +193,11 @@ public sealed class DefaultPortsTests
         Type def = memberType.GetGenericTypeDefinition();
         if (def == typeof(IContentRegistry<>))
         {
-            VerifyEmptyRegistry(memberType, member);
+            InvokeGenericVerifier(
+                nameof(VerifyEmptyRegistry),
+                memberType.GetGenericArguments(),
+                member
+            );
         }
         else if (def == typeof(IQuery<,>))
         {
@@ -200,17 +218,19 @@ public sealed class DefaultPortsTests
         }
         else if (def == typeof(IEventSource<>))
         {
-            var sub = (EventSubscription)
-                memberType.GetMethod("Subscribe")!.Invoke(member, [EventPriority.Normal, null])!;
-            Assert.False(sub.IsActive);
-            sub.Dispose();
+            InvokeGenericVerifier(
+                nameof(VerifyEventSource),
+                memberType.GetGenericArguments(),
+                member
+            );
         }
         else if (def == typeof(IDecorators<,>))
         {
-            object status = memberType
-                .GetMethod("Add")!
-                .Invoke(member, [EventPriority.Normal, null])!;
-            Assert.Equal(PortStatus.Unavailable, status);
+            InvokeGenericVerifier(
+                nameof(VerifyDecorators),
+                memberType.GetGenericArguments(),
+                member
+            );
         }
         else if (def == typeof(ILeaseBroker<,>))
         {
@@ -235,17 +255,67 @@ public sealed class DefaultPortsTests
         }
     }
 
-    private static void VerifyEmptyRegistry(Type memberType, object member)
+    private static void InvokeGenericVerifier(string methodName, Type[] typeArgs, object member) =>
+        typeof(DefaultPortsTests)
+            .GetMethod(methodName, BindingFlags.Static | BindingFlags.NonPublic)!
+            .MakeGenericMethod(typeArgs)
+            .Invoke(null, [member]);
+
+    private static void VerifyEventSource<T>(IEventSource<T> source)
+        where T : struct
     {
-        Type entryType = memberType.GetGenericArguments()[0];
-        Type baseReg = typeof(IRegistry<,>).MakeGenericType(typeof(NamespacedId), entryType);
-        Assert.Equal(0, (int)baseReg.GetProperty("Count")!.GetValue(member)!);
-        Assert.True((bool)baseReg.GetProperty("IsFrozen")!.GetValue(member)!);
-        Assert.Empty((IEnumerable)baseReg.GetProperty("Ids")!.GetValue(member)!);
-        object status = memberType
-            .GetMethod("Register")!
-            .Invoke(member, [new NamespacedId("org.test", "item"), DefaultArg(entryType)])!;
+        int calls = 0;
+        EventSubscription sub = source.Subscribe(
+            EventPriority.Normal,
+            (in T _, in EventOutcome _) =>
+            {
+                calls++;
+                return default;
+            }
+        );
+        Assert.False(sub.IsActive);
+        sub.Dispose();
+        Assert.False(sub.IsActive);
+        Assert.Equal(0, calls);
+    }
+
+    private static void VerifyDecorators<TContext, TResult>(
+        IDecorators<TContext, TResult> decorators
+    )
+    {
+        int calls = 0;
+        PortStatus status = decorators.Add(
+            EventPriority.Normal,
+            (context, next) =>
+            {
+                calls++;
+                return next(context);
+            }
+        );
         Assert.Equal(PortStatus.Unavailable, status);
+        Assert.Equal(0, calls);
+    }
+
+    private static void VerifyEmptyRegistry<TEntry>(IContentRegistry<TEntry> registry)
+    {
+        var absentId = new NamespacedId("org.test", "absent");
+        var itemId = new NamespacedId("org.test", "item");
+
+        Assert.Equal(0, registry.Count);
+        Assert.True(registry.IsFrozen);
+        Assert.Empty(registry.Ids);
+        Assert.False(registry.TryGet(absentId, out TEntry? before));
+        Assert.Equal(default, before);
+
+        PortStatus status = registry.Register(itemId, default!);
+        Assert.Equal(PortStatus.Unavailable, status);
+
+        Assert.Equal(0, registry.Count);
+        Assert.Empty(registry.Ids);
+        Assert.False(registry.TryGet(itemId, out TEntry? after));
+        Assert.Equal(default, after);
+        Assert.False(registry.TryGet(absentId, out TEntry? stillAbsent));
+        Assert.Equal(default, stillAbsent);
     }
 
     private static object? DefaultArg(Type type) =>

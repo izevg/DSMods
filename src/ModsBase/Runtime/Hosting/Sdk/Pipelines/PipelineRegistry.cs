@@ -43,7 +43,7 @@ internal sealed class PipelineRegistry(ManualLogSource? log)
                 throw new InvalidOperationException($"Pipeline '{id}' is already defined.");
             }
 
-            var pipeline = new Pipeline<TContext, TResult>(log, id, ownerModId, terminal);
+            var pipeline = new Pipeline<TContext, TResult>(_gate, log, id, ownerModId, terminal);
             _items.Add(id, (typeof(TContext), typeof(TResult), pipeline));
             scope.Register(() => Remove(id, pipeline));
             return pipeline;
@@ -80,6 +80,11 @@ internal sealed class PipelineRegistry(ManualLogSource? log)
             )
             {
                 _items.Remove(id);
+            }
+
+            if (expected is IInvalidatablePipeline invalidatable)
+            {
+                invalidatable.InvalidateLocked();
             }
         }
     }

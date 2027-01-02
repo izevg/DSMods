@@ -38,6 +38,11 @@
       Private="true"
     />
     <Reference
+      Include="0Harmony"
+      HintPath="$(ShippingRefsDir)/BepInEx/core/0Harmony.dll"
+      Private="true"
+    />
+    <Reference
       Include="UnityEngine"
       HintPath="$(ShippingRefsDir)/Managed/UnityEngine.dll"
       Private="true"
@@ -70,6 +75,11 @@
     <Reference
       Include="Unity.RenderPipelines.Core.Runtime"
       HintPath="$(ShippingRefsDir)/Managed/Unity.RenderPipelines.Core.Runtime.dll"
+      Private="true"
+    />
+    <Reference
+      Include="Unity.RenderPipelines.Universal.Runtime"
+      HintPath="$(ShippingRefsDir)/Managed/Unity.RenderPipelines.Universal.Runtime.dll"
       Private="true"
     />
     <Reference

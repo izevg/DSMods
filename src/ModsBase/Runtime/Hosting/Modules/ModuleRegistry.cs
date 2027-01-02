@@ -7,6 +7,7 @@ using System.Reflection;
 using BepInEx.Logging;
 using DojinshiShop.ModsBase.Domain.Sdk.Hosting;
 using DojinshiShop.ModsBase.Runtime.Hosting.Sdk;
+using DojinshiShop.ModsBase.Runtime.Hosting.Sdk.Registries;
 using DojinshiShop.ModsBase.Runtime.Patching;
 using DojinshiShop.ModsBase.Runtime.Resources.Scopes;
 
@@ -73,10 +74,10 @@ internal sealed class ModuleRegistry : ISdkHost
     public IModContext Context => _context;
 
     public IReadOnlyList<PatchStartupEntry> PatchSnapshot { get; private set; } =
-        Array.Empty<PatchStartupEntry>();
+        FrozenListView<PatchStartupEntry>.Empty;
 
     public IReadOnlyList<string> ActiveModuleIds =>
-        Array.AsReadOnly(_active.Reverse().Select(static module => module.Id).ToArray());
+        FrozenListView<string>.Wrap(_active.Reverse().Select(static module => module.Id).ToArray());
 
     public int FailedModuleCount { get; private set; }
 
@@ -136,12 +137,19 @@ internal sealed class ModuleRegistry : ISdkHost
             PatchInstaller.RequireAvailable(owner);
         }
 
+        _context.FreezeRegistries();
         var snapshot = new List<PatchStartupEntry>();
         for (int index = 0; index < ordered.Length && !_closed; index++)
         {
             Install(config, ordered[index], owners[index], snapshot);
         }
-        PatchSnapshot = Array.AsReadOnly(snapshot.ToArray());
+
+        if (!_closed)
+        {
+            _context.PublishRegistries();
+        }
+
+        PatchSnapshot = FrozenListView<PatchStartupEntry>.Wrap(snapshot.ToArray());
     }
 
     [SuppressMessage(

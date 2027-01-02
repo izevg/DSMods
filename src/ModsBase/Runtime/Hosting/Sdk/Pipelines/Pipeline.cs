@@ -11,7 +11,12 @@ using DojinshiShop.ModsBase.Runtime.Resources.Scopes;
 
 namespace DojinshiShop.ModsBase.Runtime.Hosting.Sdk.Pipelines;
 
-internal sealed class Pipeline<TContext, TResult>
+internal interface IInvalidatablePipeline
+{
+    void InvalidateLocked();
+}
+
+internal sealed class Pipeline<TContext, TResult> : IInvalidatablePipeline
 {
     private const int MaxDepth = 8;
 
@@ -198,7 +203,7 @@ internal sealed class Pipeline<TContext, TResult>
         }
     }
 
-    private readonly object _gate = new();
+    private readonly object _gate;
     private readonly ManualLogSource? _log;
     private readonly string _name;
     private readonly PipelineNext<TContext, TResult> _terminal;
@@ -207,14 +212,17 @@ internal sealed class Pipeline<TContext, TResult>
     private long _nextOrder;
     private int _depth;
     private bool _dirty;
+    private bool _invalidated;
 
     internal Pipeline(
+        object gate,
         ManualLogSource? log,
         NamespacedId id,
         string ownerModId,
         PipelineNext<TContext, TResult> terminal
     )
     {
+        _gate = gate;
         _log = log;
         _name = id.ToString();
         OwnerModId = ownerModId;
@@ -222,6 +230,13 @@ internal sealed class Pipeline<TContext, TResult>
     }
 
     internal string OwnerModId { get; }
+
+    public void InvalidateLocked()
+    {
+        _invalidated = true;
+        _entries.Clear();
+        RebuildOrDefer();
+    }
 
     internal PortStatus Add(
         int loadIndex,
@@ -232,14 +247,20 @@ internal sealed class Pipeline<TContext, TResult>
         TeardownScope scope
     )
     {
-        if (decorator is null || priority == EventPriority.Monitor)
-        {
-            return PortStatus.Invalid;
-        }
-
-        var entry = new Entry(priority, loadIndex, modId, moduleId, ++_nextOrder, decorator);
+        Entry entry;
         lock (_gate)
         {
+            if (_invalidated)
+            {
+                return PortStatus.Missing;
+            }
+
+            if (decorator is null || priority == EventPriority.Monitor)
+            {
+                return PortStatus.Invalid;
+            }
+
+            entry = new Entry(priority, loadIndex, modId, moduleId, ++_nextOrder, decorator);
             _entries.Add(entry);
             _entries.Sort(CompareEntries);
             RebuildOrDefer();
@@ -282,6 +303,11 @@ internal sealed class Pipeline<TContext, TResult>
         entry.Active = false;
         lock (_gate)
         {
+            if (_invalidated)
+            {
+                return;
+            }
+
             _entries.Remove(entry);
             RebuildOrDefer();
         }

@@ -40,7 +40,7 @@ internal sealed class ContentRegistry<TEntry>(NamespacedId catalogId, string own
         {
             if (IsStale)
             {
-                return Array.Empty<NamespacedId>();
+                return FrozenListView<NamespacedId>.Empty;
             }
 
             if (_frozen is not null)
@@ -51,7 +51,7 @@ internal sealed class ContentRegistry<TEntry>(NamespacedId catalogId, string own
             var keys = new NamespacedId[_staging.Count];
             _staging.Keys.CopyTo(keys, 0);
             Array.Sort(keys);
-            return Array.AsReadOnly(keys);
+            return FrozenListView<NamespacedId>.Wrap(keys);
         }
     }
 

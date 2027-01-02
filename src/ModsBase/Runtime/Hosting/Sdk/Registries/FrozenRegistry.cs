@@ -29,7 +29,7 @@ internal sealed class FrozenRegistry<TEntry> : IRegistry<NamespacedId, TEntry>, 
     )
     {
         _entries = entries;
-        _ids = Array.AsReadOnly(sortedIds);
+        _ids = FrozenListView<NamespacedId>.Wrap(sortedIds);
         _canBeStale = canBeStale;
         _copyOnRead = RegistryValueSnapshot.RequiresCopyOnRead(entries);
     }
@@ -40,7 +40,7 @@ internal sealed class FrozenRegistry<TEntry> : IRegistry<NamespacedId, TEntry>, 
 
     public bool IsFrozen => !IsStale;
 
-    public IReadOnlyList<NamespacedId> Ids => IsStale ? Array.Empty<NamespacedId>() : _ids;
+    public IReadOnlyList<NamespacedId> Ids => IsStale ? FrozenListView<NamespacedId>.Empty : _ids;
 
     public bool TryGet(NamespacedId id, out TEntry entry)
     {
@@ -72,7 +72,8 @@ internal sealed class ScopedFrozenRegistry<TEntry>(FrozenRegistry<TEntry> inner,
 
     public bool IsFrozen => IsLive && inner.IsFrozen;
 
-    public IReadOnlyList<NamespacedId> Ids => IsLive ? inner.Ids : Array.Empty<NamespacedId>();
+    public IReadOnlyList<NamespacedId> Ids =>
+        IsLive ? inner.Ids : FrozenListView<NamespacedId>.Empty;
 
     public bool TryGet(NamespacedId id, out TEntry entry)
     {
