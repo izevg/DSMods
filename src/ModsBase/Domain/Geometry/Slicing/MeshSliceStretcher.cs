@@ -286,6 +286,7 @@ public static class MeshSliceStretcher
                 context.BridgeEdges,
                 spec.AxisIndex,
                 leftShift,
+                rightShift,
                 gap,
                 tileCount,
                 spec.UvStripInsetFraction,
@@ -620,7 +621,7 @@ public static class MeshSliceStretcher
         {
             float safeLeft = MathF.Min(edges[i].SpanLeft * keep, maxLeft);
             float safeRight = MathF.Min(edges[i].SpanRight * keep, maxRight);
-            float safeSpan = safeLeft + safeRight;
+            float safeSpan = 2f * MathF.Max(safeLeft, safeRight);
             if (safeSpan > 1e-4f)
             {
                 spans.Add(safeSpan);
@@ -643,6 +644,7 @@ public static class MeshSliceStretcher
         List<BridgeEdge> edges,
         int axis,
         float leftShift,
+        float rightShift,
         float gap,
         int tileCount,
         float uvStripInsetFraction,
@@ -653,6 +655,7 @@ public static class MeshSliceStretcher
     )
     {
         float tileWidth = gap / tileCount;
+        float halfTileWidth = tileWidth * 0.5f;
         float keep = 1f - uvStripInsetFraction;
         float maxLeft = -planeUvRange.MinOffsetMeters;
         float maxRight = planeUvRange.MaxOffsetMeters;
@@ -670,17 +673,18 @@ public static class MeshSliceStretcher
 
             float safeLeft = MathF.Min(edge.SpanLeft * keep, maxLeft);
             float safeRight = MathF.Min(edge.SpanRight * keep, maxRight);
-            float uvWidth = MathF.Min(tileWidth, safeLeft + safeRight);
-            float uvStartOffset =
-                uvWidth > 1e-5f ? MathF.Max(-safeLeft, MathF.Min(0f, safeRight - uvWidth)) : 0f;
+            float signedMidOffset =
+                safeRight >= safeLeft
+                    ? MathF.Min(halfTileWidth, safeRight)
+                    : -MathF.Min(halfTileWidth, safeLeft);
             EmitBridgeEdgeTiles(
                 edge,
                 axis,
                 leftShift,
+                rightShift,
                 tileWidth,
                 tileCount,
-                uvStartOffset,
-                uvWidth,
+                signedMidOffset,
                 uvCount,
                 builder,
                 targetIndices
@@ -692,10 +696,10 @@ public static class MeshSliceStretcher
         BridgeEdge edge,
         int axis,
         float leftShift,
+        float rightShift,
         float tileWidth,
         int tileCount,
-        float uvStartOffset,
-        float uvWidth,
+        float signedMidOffset,
         int uvCount,
         OutputBuilder builder,
         List<int> targetIndices
@@ -704,41 +708,32 @@ public static class MeshSliceStretcher
         for (int tile = 0; tile < tileCount; tile++)
         {
             float x0Shift = leftShift + tile * tileWidth;
-            float x1Shift = leftShift + (tile + 1) * tileWidth;
-            SliceVertex l0 = OffsetBridgeVertex(
+            float xMidShift = x0Shift + tileWidth * 0.5f;
+            float x1Shift = tile + 1 == tileCount ? rightShift : leftShift + (tile + 1) * tileWidth;
+            SliceVertex l0 = ShiftVertex(edge.Start, axis, x0Shift);
+            SliceVertex l1 = ShiftVertex(edge.End, axis, x0Shift);
+            SliceVertex m0 = OffsetBridgeVertex(
                 edge.Start,
                 axis,
-                x0Shift,
+                xMidShift,
                 edge.UvSlopePerMeter,
-                uvStartOffset,
+                signedMidOffset,
                 uvCount
             );
-            SliceVertex l1 = OffsetBridgeVertex(
+            SliceVertex m1 = OffsetBridgeVertex(
                 edge.End,
                 axis,
-                x0Shift,
+                xMidShift,
                 edge.UvSlopePerMeter,
-                uvStartOffset,
+                signedMidOffset,
                 uvCount
             );
-            SliceVertex r0 = OffsetBridgeVertex(
-                edge.Start,
-                axis,
-                x1Shift,
-                edge.UvSlopePerMeter,
-                uvStartOffset + uvWidth,
-                uvCount
-            );
-            SliceVertex r1 = OffsetBridgeVertex(
-                edge.End,
-                axis,
-                x1Shift,
-                edge.UvSlopePerMeter,
-                uvStartOffset + uvWidth,
-                uvCount
-            );
-            EmitTriangle(l0, l1, r1, builder, targetIndices);
-            EmitTriangle(l0, r1, r0, builder, targetIndices);
+            SliceVertex r0 = ShiftVertex(edge.Start, axis, x1Shift);
+            SliceVertex r1 = ShiftVertex(edge.End, axis, x1Shift);
+            EmitTriangle(l0, l1, m1, builder, targetIndices);
+            EmitTriangle(l0, m1, m0, builder, targetIndices);
+            EmitTriangle(m0, m1, r1, builder, targetIndices);
+            EmitTriangle(m0, r1, r0, builder, targetIndices);
         }
     }
 
@@ -751,6 +746,11 @@ public static class MeshSliceStretcher
         int uvCount
     )
     {
+        if (uvOffsetMeters == 0f)
+        {
+            return ShiftVertex(vertex, axis, shift);
+        }
+
         Vector3 position = ShiftAlongAxis(vertex.Position, axis, shift);
         Vector4[]? uvs = null;
         if (uvCount > 0 && vertex.Uvs is not null)

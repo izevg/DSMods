@@ -456,6 +456,11 @@ internal static class WidenedShippingCounter
             return 0.160f;
         }
 
+        if (name.Contains("RegisterBagStand", System.StringComparison.Ordinal))
+        {
+            return RegisterTabletopProfile.BagStandShiftMeters;
+        }
+
         if (
             name.Contains("Printer", System.StringComparison.Ordinal)
             || name.StartsWith("cab_prn", System.StringComparison.Ordinal)

@@ -225,13 +225,20 @@ public sealed class RobotFloorGrid
         }
     }
 
+    internal enum TraceMode
+    {
+        Walkable,
+        NonSolid,
+        SupportedNonSolid,
+    }
+
     public bool HasUnobstructedSupportSegment(Vector2 from, Vector2 to)
     {
         if (
             !TryCellOf(from.X, from.Y, out int x0, out int y0)
             || !TryCellOf(to.X, to.Y, out int x1, out int y1)
-            || IsSolidObstacle(x0, y0)
-            || IsSolidObstacle(x1, y1)
+            || !CellPasses(x0, y0, TraceMode.SupportedNonSolid)
+            || !CellPasses(x1, y1, TraceMode.SupportedNonSolid)
         )
         {
             return false;
@@ -242,7 +249,7 @@ public sealed class RobotFloorGrid
             return true;
         }
 
-        return TraverseSupercover(from, to, x0, y0, x1, y1, requireWalkable: false);
+        return TraverseSupercover(from, to, x0, y0, x1, y1, TraceMode.SupportedNonSolid);
     }
 
     public bool CanStepMonotonicEscape(Vector2 from, Vector2 to, Vector2 safeTarget)
@@ -289,7 +296,7 @@ public sealed class RobotFloorGrid
             return default;
         }
 
-        return new SegmentTrace(this, from, to, x0, y0, x1, y1, requireWalkable: true);
+        return new SegmentTrace(this, from, to, x0, y0, x1, y1, TraceMode.Walkable);
     }
 
     internal bool HasCachedBrushLine(int fromX, int fromY, int toX, int toY)
@@ -328,13 +335,42 @@ public sealed class RobotFloorGrid
             fromCy,
             toCx,
             toCy,
-            requireWalkable: false
+            TraceMode.NonSolid
         );
     }
 
     public bool TryFindNearestWalkable(
         Vector2 planPoint,
         float maxRadius,
+        out int bestCx,
+        out int bestCy
+    ) =>
+        TryFindWalkableCandidate(
+            planPoint,
+            maxRadius,
+            requireConnector: false,
+            out bestCx,
+            out bestCy
+        );
+
+    public bool TryFindReachableWalkable(
+        Vector2 planPoint,
+        float maxRadius,
+        out int bestCx,
+        out int bestCy
+    ) =>
+        TryFindWalkableCandidate(
+            planPoint,
+            maxRadius,
+            requireConnector: true,
+            out bestCx,
+            out bestCy
+        );
+
+    private bool TryFindWalkableCandidate(
+        Vector2 planPoint,
+        float maxRadius,
+        bool requireConnector,
         out int bestCx,
         out int bestCy
     )
@@ -380,7 +416,13 @@ public sealed class RobotFloorGrid
 
                 float dx = CentreX(cx) - planPoint.X;
                 float distSq = dx * dx + dySq;
-                if (distSq < bestDistSq)
+                if (
+                    distSq < bestDistSq
+                    && (
+                        !requireConnector
+                        || HasUnobstructedSupportSegment(planPoint, CellCentre(cx, cy))
+                    )
+                )
                 {
                     bestDistSq = distSq;
                     bestCx = cx;
@@ -436,10 +478,10 @@ public sealed class RobotFloorGrid
         int y,
         int x1,
         int y1,
-        bool requireWalkable
+        TraceMode mode
     )
     {
-        var trace = new SegmentTrace(this, from, to, x, y, x1, y1, requireWalkable);
+        var trace = new SegmentTrace(this, from, to, x, y, x1, y1, mode);
         return trace.Step(int.MaxValue) == RouteStatus.Found;
     }
 
@@ -453,7 +495,7 @@ public sealed class RobotFloorGrid
         private readonly int _stepY;
         private readonly float _deltaX;
         private readonly float _deltaY;
-        private readonly bool _requireWalkable;
+        private readonly TraceMode _mode;
         private int _x;
         private int _y;
         private int _remaining;
@@ -468,7 +510,7 @@ public sealed class RobotFloorGrid
             int y,
             int endX,
             int endY,
-            bool requireWalkable
+            TraceMode mode
         )
         {
             _grid = grid;
@@ -476,7 +518,7 @@ public sealed class RobotFloorGrid
             _y = y;
             _endX = endX;
             _endY = endY;
-            _requireWalkable = requireWalkable;
+            _mode = mode;
             _remaining = Math.Abs(endX - x) + Math.Abs(endY - y) + 2;
             float dx = to.X - from.X;
             float dy = to.Y - from.Y;
@@ -501,7 +543,7 @@ public sealed class RobotFloorGrid
             {
                 _remaining--;
                 count--;
-                if (!MoveNext(_grid) || !_grid.CellPasses(_x, _y, _requireWalkable))
+                if (!MoveNext(_grid) || !_grid.CellPasses(_x, _y, _mode))
                 {
                     return RouteStatus.NoRoute;
                 }
@@ -520,8 +562,8 @@ public sealed class RobotFloorGrid
             if (MathF.Abs(_maxX - _maxY) <= 1e-5f)
             {
                 if (
-                    !grid.CellPasses(_x + _stepX, _y, _requireWalkable)
-                    || !grid.CellPasses(_x, _y + _stepY, _requireWalkable)
+                    !grid.CellPasses(_x + _stepX, _y, _mode)
+                    || !grid.CellPasses(_x, _y + _stepY, _mode)
                 )
                 {
                     return false;
@@ -547,8 +589,13 @@ public sealed class RobotFloorGrid
         }
     }
 
-    private bool CellPasses(int cx, int cy, bool requireWalkable) =>
-        requireWalkable ? IsWalkable(cx, cy) : !IsSolidObstacle(cx, cy);
+    private bool CellPasses(int cx, int cy, TraceMode mode) =>
+        mode switch
+        {
+            TraceMode.Walkable => IsWalkable(cx, cy),
+            TraceMode.SupportedNonSolid => HasFloorSupport(cx, cy) && !IsSolidObstacle(cx, cy),
+            _ => !IsSolidObstacle(cx, cy),
+        };
 
     private static float DistanceToInterval(float value, float min, float max)
     {

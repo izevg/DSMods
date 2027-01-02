@@ -54,6 +54,107 @@ public sealed class MeshSliceStretcherSdkTests
         Assert.Equal(3.75f, MeshSliceStretcher.AxisCoord(point, 2));
     }
 
+    [Theory]
+    [InlineData(-0.20f, 0.20f)]
+    [InlineData(0.0f, 0.15f)]
+    [InlineData(-0.10f, 0.0f)]
+    public void MirrorPingPongBridgePreservesC0UvContinuityAndOutwardWindingAtBothSeams(
+        float minUvOffset,
+        float maxUvOffset
+    )
+    {
+        MeshSliceData source = CreateTwoSubmeshQuadPair();
+        var spec = new MeshSliceSpec(
+            targetSubmesh: 0,
+            axisIndex: 0,
+            slicePlanes: [0f],
+            bandShifts: [-0.25f, 0.25f],
+            planeUvRanges: [new MeshSliceUvRange(minUvOffset, maxUvOffset)]
+        );
+
+        MeshSliceData stretched = MeshSliceStretcher.Stretch(source, spec);
+
+        AssertMirrorBridgeSeamsAndWinding(
+            stretched,
+            leftSeamX: -0.25f,
+            rightSeamX: 0.25f,
+            cutU: 0.5f,
+            uvSlope: 0.5f,
+            minUvOffset,
+            maxUvOffset
+        );
+    }
+
+    private static void AssertMirrorBridgeSeamsAndWinding(
+        MeshSliceData stretched,
+        float leftSeamX,
+        float rightSeamX,
+        float cutU,
+        float uvSlope,
+        float minUvOffset,
+        float maxUvOffset
+    )
+    {
+        ReadOnlySpan<int> tris = stretched.SubmeshTriangles(0);
+        ReadOnlySpan<Vector3> pos = stretched.Positions;
+        ReadOnlySpan<Vector4> uv0 = stretched.UvChannels[0].Values;
+
+        int leftSeamVerts = 0;
+        int rightSeamVerts = 0;
+        int interiorBridgeVerts = 0;
+        float minBridgeU = float.PositiveInfinity;
+        float maxBridgeU = float.NegativeInfinity;
+        for (int i = 0; i < tris.Length; i += 3)
+        {
+            Vector3 a = pos[tris[i]];
+            Vector3 b = pos[tris[i + 1]];
+            Vector3 c = pos[tris[i + 2]];
+            Vector3 cross = Vector3.Cross(b - a, c - a);
+            Assert.True(cross.Length() > 1e-6f, $"Degenerate triangle at {i}.");
+            Assert.True(cross.Z > 0f, $"Inverted outward winding at {i}.");
+
+            for (int k = 0; k < 3; k++)
+            {
+                float x = pos[tris[i + k]].X;
+                float u = uv0[tris[i + k]].X;
+                if (MathF.Abs(x - leftSeamX) < 1e-5f)
+                {
+                    leftSeamVerts++;
+                    Assert.Equal(cutU, u, precision: 6);
+                }
+                else if (MathF.Abs(x - rightSeamX) < 1e-5f)
+                {
+                    rightSeamVerts++;
+                    Assert.Equal(cutU, u, precision: 6);
+                }
+                else if (x > leftSeamX + 1e-5f && x < rightSeamX - 1e-5f)
+                {
+                    interiorBridgeVerts++;
+                    minBridgeU = MathF.Min(minBridgeU, u);
+                    maxBridgeU = MathF.Max(maxBridgeU, u);
+                }
+            }
+        }
+
+        Assert.True(leftSeamVerts > 0);
+        Assert.True(rightSeamVerts > 0);
+        Assert.True(interiorBridgeVerts > 0);
+        Assert.InRange(
+            minBridgeU,
+            cutU + minUvOffset * uvSlope - 1e-5f,
+            cutU + maxUvOffset * uvSlope + 1e-5f
+        );
+        Assert.InRange(
+            maxBridgeU,
+            cutU + minUvOffset * uvSlope - 1e-5f,
+            cutU + maxUvOffset * uvSlope + 1e-5f
+        );
+        Assert.True(
+            MathF.Max(MathF.Abs(minBridgeU - cutU), MathF.Abs(maxBridgeU - cutU)) > 1e-3f,
+            "Bridge midpoint must sample non-degenerate interior UV."
+        );
+    }
+
     private static MeshSliceData CreateTwoSubmeshQuadPair()
     {
         Vector3[] positions =

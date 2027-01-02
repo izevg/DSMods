@@ -87,8 +87,8 @@ internal sealed class RobotDirtSource(DirtGrid grid)
             || _version == grid.version;
         var snapshot = new DirtGridSnapshot(grid.dirt, grid.floor, grid.BlocksW, grid.BlocksH);
         _verified = full
-            ? _index.Update(snapshot, 0, 0, grid.w - 1, grid.h - 1)
-            : _index.Update(snapshot, _minX, _minY, _maxX, _maxY);
+            ? _index.Update(snapshot, 0, 0, grid.w - 1, grid.h - 1, floorChanged)
+            : _index.Update(snapshot, _minX, _minY, _maxX, _maxY, floorChanged);
         _compareAll = false;
         _frame = frame;
         _version = grid.version;

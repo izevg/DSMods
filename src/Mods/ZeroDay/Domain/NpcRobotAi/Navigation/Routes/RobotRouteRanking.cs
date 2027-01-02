@@ -26,7 +26,7 @@ public static partial class RobotRoutePlanner
         result = default;
 
         if (
-            !grid.TryFindNearestWalkable(
+            !grid.TryFindReachableWalkable(
                 request.StartPlan,
                 request.StartSnapRadius,
                 out int scx,
@@ -94,7 +94,7 @@ public static partial class RobotRoutePlanner
             blockId < 0
             || snapshot.BlocksW <= 0
             || blockId >= snapshot.BlocksW * snapshot.BlocksH
-            || !grid.TryFindNearestWalkable(startPlan, startSnapRadius, out int scx, out int scy)
+            || !grid.TryFindReachableWalkable(startPlan, startSnapRadius, out int scx, out int scy)
         )
         {
             return false;

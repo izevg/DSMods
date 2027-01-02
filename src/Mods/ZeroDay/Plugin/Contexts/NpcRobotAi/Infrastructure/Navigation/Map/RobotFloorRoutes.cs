@@ -200,6 +200,14 @@ internal static partial class RobotFloorMap
         return new Planar(startPlanUnity.x, startPlanUnity.y);
     }
 
+    private enum LocalDirtOutcome
+    {
+        NotApplicable,
+        Found,
+        Missed,
+        Deferred,
+    }
+
     private static RouteStatus SearchDirt(
         RobotVac robot,
         RobotRuntime state,
@@ -227,7 +235,38 @@ internal static partial class RobotFloorMap
             );
         }
 
-        RouteStatus status = SearchIndexedDirt(robot, state, grid, source, start, min, onlyBlock);
+        LocalDirtOutcome local = TrySearchLocalDirt(
+            robot,
+            state,
+            grid,
+            source,
+            start,
+            min,
+            onlyBlock,
+            out target,
+            out waypoints,
+            out long? localStartTicks
+        );
+        if (local == LocalDirtOutcome.Found)
+        {
+            return RouteStatus.Found;
+        }
+
+        if (local == LocalDirtOutcome.Deferred)
+        {
+            return RouteStatus.Pending;
+        }
+
+        RouteStatus status = SearchIndexedDirt(
+            robot,
+            state,
+            grid,
+            source,
+            start,
+            min,
+            onlyBlock,
+            localStartTicks
+        );
         if (status == RouteStatus.Found)
         {
             target = state.Route!.Target;
@@ -240,6 +279,150 @@ internal static partial class RobotFloorMap
         }
 
         return status;
+    }
+
+    private static LocalDirtOutcome TrySearchLocalDirt(
+        RobotVac robot,
+        RobotRuntime state,
+        RobotFloorGrid grid,
+        DirtGrid source,
+        Planar start,
+        float min,
+        int onlyBlock,
+        out DirtTargetResult target,
+        out IReadOnlyList<Planar> waypoints,
+        out long? carriedStartTicks
+    )
+    {
+        target = default;
+        waypoints = Array.Empty<Planar>();
+        carriedStartTicks = null;
+        LocalDirtOutcome admission = TryAdmitLocalDirt(
+            robot,
+            state,
+            grid,
+            onlyBlock,
+            out CooperativeFrameBudget? budget
+        );
+        if (admission != LocalDirtOutcome.Found || budget is null)
+        {
+            return admission;
+        }
+
+        IRobotWorld world = RobotWorld.Current;
+        long startTicks = world.GetTimestamp();
+        RobotDirtIndex.Snapshot? snapshot = TryAcquireDirtSnapshot(
+            budget,
+            state,
+            source,
+            world.FrameCount,
+            RobotRouteKind.Cleaning
+        );
+        float now = world.TimeSeconds;
+        if (IsWaitingForCooldown(state, snapshot, now))
+        {
+            RecordElapsedSince(budget, world, startTicks);
+            return LocalDirtOutcome.Deferred;
+        }
+
+        var filter = new LocalDirtStandFilter(robot, state, source, now);
+        bool found = RobotRoutePlanner.TryFindLocalDirt(
+            grid,
+            state.RouteBuffer,
+            snapshot!,
+            start,
+            min,
+            0.65f,
+            BrushRadius,
+            ref filter,
+            state.ReferenceWaypoints,
+            out target
+        );
+        if (!found)
+        {
+            carriedStartTicks = startTicks;
+            return LocalDirtOutcome.Missed;
+        }
+
+        RecordElapsedSince(budget, world, startTicks);
+        budget.TrackWork(state.BudgetParticipant, pending: false);
+        state.WaitingDirt = null;
+        waypoints = state.ReferenceWaypoints;
+        return LocalDirtOutcome.Found;
+    }
+
+    private static bool IsWaitingForCooldown(
+        RobotRuntime state,
+        RobotDirtIndex.Snapshot? snapshot,
+        float now
+    ) =>
+        snapshot is null
+        || (ReferenceEquals(state.WaitingDirt, snapshot) && now < state.BrushApproach.NextAttempt);
+
+    private static LocalDirtOutcome TryAdmitLocalDirt(
+        RobotVac robot,
+        RobotRuntime state,
+        RobotFloorGrid grid,
+        int onlyBlock,
+        out CooperativeFrameBudget? budget
+    )
+    {
+        budget = null;
+        if (
+            onlyBlock >= 0
+            || robot.mode != RobotVac.Mode.Cleaning
+            || state.Route != null
+            || robot.sys == null
+        )
+        {
+            return LocalDirtOutcome.NotApplicable;
+        }
+
+        if (!state.BrushApproach.Matches(grid))
+        {
+            state.BrushApproach.Sync(grid);
+            state.WaitingDirt = null;
+        }
+
+        budget = GetOrCreateOwner(robot.sys).Budget;
+        int frame = RobotWorld.Current.FrameCount;
+        if (!budget.CanAcquireWork(frame, state.BudgetParticipant, null))
+        {
+            budget.DeferWork(frame, state.BudgetParticipant);
+            return LocalDirtOutcome.Deferred;
+        }
+
+        return LocalDirtOutcome.Found;
+    }
+
+    private static void RecordElapsedSince(
+        CooperativeFrameBudget budget,
+        IRobotWorld world,
+        long startTicks
+    )
+    {
+        double elapsedMs = (world.GetTimestamp() - startTicks) * 1000.0 / Stopwatch.Frequency;
+        budget.RecordElapsed(elapsedMs);
+    }
+
+    private readonly struct LocalDirtStandFilter(
+        RobotVac robot,
+        RobotRuntime state,
+        DirtGrid source,
+        float now
+    ) : IDirtStandFilter
+    {
+        public bool IsBlockSkipped(int blockId) =>
+            RobotFloorMap.IsBlockSkipped(robot, state, blockId, now);
+
+        public bool IsStandDeferred(int blockId, int standCellIndex) =>
+            state.BrushApproach.HasCooldown
+            && state.BrushApproach.IsDeferred(
+                blockId,
+                standCellIndex,
+                now,
+                RobotFloorMap.BlockDirt(source, blockId)
+            );
     }
 
     private static RouteStatus SearchDirtReference(
@@ -295,7 +478,8 @@ internal static partial class RobotFloorMap
         DirtGrid source,
         Planar start,
         float min,
-        int onlyBlock
+        int onlyBlock,
+        long? carriedStartTicks = null
     )
     {
         if (!state.BrushApproach.Matches(grid))
@@ -330,13 +514,42 @@ internal static partial class RobotFloorMap
             )
         )
         {
+            RecordCarriedIfAny(budget, world, carriedStartTicks);
             return RouteStatus.Pending;
         }
 
         state.WaitingDirt = null;
         PrepareDirtRoute(robot, state, grid, source, start, min, onlyBlock, kind, snapshot, now);
+        RouteStatus status = RunSlice(
+            budget,
+            state,
+            kind != RobotRouteKind.Cleaning,
+            carriedStartTicks
+        );
+        return FinalizeIndexedDirtStatus(robot, state, snapshot, onlyBlock, now, status);
+    }
 
-        RouteStatus status = RunSlice(budget, state, kind != RobotRouteKind.Cleaning);
+    private static void RecordCarriedIfAny(
+        CooperativeFrameBudget budget,
+        IRobotWorld world,
+        long? carriedStartTicks
+    )
+    {
+        if (carriedStartTicks is { } startTicks)
+        {
+            RecordElapsedSince(budget, world, startTicks);
+        }
+    }
+
+    private static RouteStatus FinalizeIndexedDirtStatus(
+        RobotVac robot,
+        RobotRuntime state,
+        RobotDirtIndex.Snapshot snapshot,
+        int onlyBlock,
+        float now,
+        RouteStatus status
+    )
+    {
         if (
             onlyBlock < 0
             && status == RouteStatus.Found
@@ -736,7 +949,8 @@ internal static partial class RobotFloorMap
     private static RouteStatus RunSlice(
         CooperativeFrameBudget? budget,
         RobotRuntime state,
-        bool priority
+        bool priority,
+        long? carriedStartTicks = null
     )
     {
         IRobotWorld world = RobotWorld.Current;
@@ -748,12 +962,13 @@ internal static partial class RobotFloorMap
             return route.Step(int.MaxValue);
         }
 
+        bool recorded = false;
         if (status == RouteStatus.Pending)
         {
             double granted = budget.AcquireWork(frame, state.BudgetParticipant, route, priority);
             if (granted > 0.0)
             {
-                long start = world.GetTimestamp();
+                long start = carriedStartTicks ?? world.GetTimestamp();
                 double elapsed;
                 do
                 {
@@ -762,7 +977,13 @@ internal static partial class RobotFloorMap
                 } while (status == RouteStatus.Pending && elapsed < granted);
 
                 budget.RecordElapsed(elapsed);
+                recorded = true;
             }
+        }
+
+        if (!recorded && carriedStartTicks is { } missedStart)
+        {
+            RecordElapsedSince(budget, world, missedStart);
         }
 
         budget.TrackWork(state.BudgetParticipant, status == RouteStatus.Pending);

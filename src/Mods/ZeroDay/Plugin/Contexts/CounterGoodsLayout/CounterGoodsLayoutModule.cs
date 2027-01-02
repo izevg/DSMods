@@ -262,10 +262,22 @@ public sealed class CounterGoodsLayoutModule : IModModule, ISdkModule
         Register __instance,
         List<Product>? basket,
         out BeginTransition? __state
-    ) =>
+    )
+    {
+        if (
+            CanPatch
+            && RegisterCounterWidth.HasWidenedUnits
+            && __instance != null
+            && __instance.mat != null
+        )
+        {
+            RegisterCounterWidth.EnsureBagStandShifted(__instance.mat.transform.parent);
+        }
+
         __state = CanPatch
-            ? new(__instance.Session, basket?.ToArray(), ShouldYieldCheckoutPoseOwnership())
+            ? new(__instance!.Session, basket?.ToArray(), ShouldYieldCheckoutPoseOwnership())
             : null;
+    }
 
     private static void AfterBegin(
         Register __instance,

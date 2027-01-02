@@ -89,13 +89,15 @@ public sealed class RobotIncrementalReplayTests
         long afterFirst = ticks;
         Assert.False(RobotFloorMap.TryPickNearestDirt(second, b, 0.08f));
         RobotRoutePlanner.RouteJob? firstJob = a.Route;
-        RobotRoutePlanner.RouteJob? secondJob = b.Route;
         Assert.NotNull(firstJob);
-        Assert.NotNull(secondJob);
-        Assert.NotSame(firstJob, secondJob);
+        Assert.Null(b.Route);
+        Assert.True(b.DeferringForDirtRoute);
         Assert.Equal(afterFirst, ticks);
         Assert.Empty(first.corners);
         Assert.Empty(second.corners);
+
+        // Next frame: deferred second robot gets its turn and creates an independent RouteJob.
+        AssertSecondRobotAcquiresIndependentJobOnNextFrame(world, first, second, firstJob, b);
 
         ResumeBoth(world, first, second);
 
@@ -509,6 +511,159 @@ public sealed class RobotIncrementalReplayTests
         RobotVacLifetime.KeepPassable(robot2F);
         RobotVacLifetime.TickFinalizer(robot2F);
         Assert.True(RobotDirtSource.TryReadCached(dirt2F, world.FrameCount, out _));
+    }
+
+    [Fact]
+    public void NearbyClusterHopResolvesImmediatelyWithoutDeferringOrAllocatingFloorBuffer()
+    {
+        DirtGrid dirt = OpenDirtGrid(3.0f);
+        SeedBlock(dirt, 3, 2, 0.42f);
+        SeedBlock(dirt, 4, 2, 0.40f);
+        RobotFloorGrid grid = BuildOpenFloorGrid(dirt.x0, dirt.y0, dirt.w, dirt.h);
+        RobotVac robot = CreateReplayRobot(dirt, RobotVac.Mode.Cleaning, []);
+        long ticks = 0;
+        long interval = (long)(2.0 * Stopwatch.Frequency / 1000.0);
+        var world = new TestRobotWorld(
+            PlanSpace.ToUnity(0.65f, 0.65f, 0.101f),
+            Quaternion.identity,
+            InitialClockSeconds,
+            static (_, _) => true,
+            grid,
+            timestamp: () => ticks += interval
+        );
+        using IDisposable scope = RobotWorld.UseForTest(world);
+        world.AdvanceFrame(Dt);
+        RobotRuntime state = RobotVacState.GetOrCreateState(robot);
+
+        bool picked = RobotFloorMap.TryPickNearestDirt(robot, state, 0.08f);
+
+        Assert.True(picked);
+        Assert.False(state.DeferringForDirtRoute);
+        Assert.Null(state.Route);
+        Assert.Equal(0, state.RouteBuffer.Capacity);
+        Assert.Equal(2 * dirt.BlocksW + 3, state.TargetBlockId);
+        Assert.NotEmpty(robot.corners);
+    }
+
+    [Fact]
+    public void LocalDirtHitAndMissChargeSharedFrameBudgetAndDenySecondRobotWhenExhausted()
+    {
+        DirtGrid dirt = OpenDirtGrid(3.0f);
+        SeedBlock(dirt, 3, 2, 0.42f);
+        SeedBlock(dirt, 10, 10, 0.45f);
+        RobotFloorGrid grid = BuildOpenFloorGrid(dirt.x0, dirt.y0, dirt.w, dirt.h);
+        RobotVac first = CreateReplayRobot(dirt, RobotVac.Mode.Cleaning, []);
+        RobotVac second = CreateReplayRobot(dirt, RobotVac.Mode.Cleaning, []);
+        second.sys = first.sys;
+
+        long ticks = 0;
+        long interval = (long)(1.5 * Stopwatch.Frequency / 1000.0);
+        var world = new TestRobotWorld(
+            PlanSpace.ToUnity(0.65f, 0.65f, 0.101f),
+            Quaternion.identity,
+            InitialClockSeconds,
+            static (_, _) => true,
+            grid,
+            timestamp: () => ticks += interval
+        );
+        using IDisposable scope = RobotWorld.UseForTest(world);
+        world.AdvanceFrame(Dt);
+        RobotRuntime a = RobotVacState.GetOrCreateState(first);
+        RobotRuntime b = RobotVacState.GetOrCreateState(second);
+
+        // Local hit by first robot charges 1.5 ms (> 1.35 ms budget), denying second robot on same frame.
+        Assert.True(RobotFloorMap.TryPickNearestDirt(first, a, 0.08f));
+        long ticksAfterFirst = ticks;
+        Assert.False(RobotFloorMap.TryPickNearestDirt(second, b, 0.08f));
+        Assert.Equal(ticksAfterFirst, ticks);
+        Assert.True(b.DeferringForDirtRoute);
+        Assert.Equal(0, b.RouteBuffer.Capacity);
+
+        // Next frame: move start far from dirt (local miss) -> miss + Dijkstra slice shares one budget.
+        world.AdvanceFrame(Dt);
+        world.SetPosition(first, PlanSpace.ToUnity(0.25f, 2.50f, 0.101f));
+        a.CancelRoute();
+        b.CancelRoute();
+        Assert.False(RobotFloorMap.TryPickNearestDirt(first, a, 0.08f));
+        long ticksAfterMiss = ticks;
+        Assert.False(RobotFloorMap.TryPickNearestDirt(second, b, 0.08f));
+        Assert.Equal(ticksAfterMiss, ticks);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void DeniedSecondRobotOn169x186GridCreatesNoRouteJobAndResolvesNearbyDirtLocallyNextFrame(
+        bool firstRobotLocalHit
+    )
+    {
+        var dirt = new DirtGrid("1F", 0f, 0f, 169 * DirtGrid.Cell, 186 * DirtGrid.Cell);
+        Array.Fill(dirt.floor, true);
+        SeedBlock(dirt, 3, 2, 0.42f);
+        SeedBlock(dirt, 30, 30, 0.45f);
+        RobotFloorGrid grid = BuildOpenFloorGrid(dirt.x0, dirt.y0, dirt.w, dirt.h);
+        RobotVac first = CreateReplayRobot(dirt, RobotVac.Mode.Cleaning, []);
+        RobotVac second = CreateReplayRobot(dirt, RobotVac.Mode.Cleaning, []);
+        second.sys = first.sys;
+
+        long ticks = 0;
+        long interval = (long)(1.5 * Stopwatch.Frequency / 1000.0);
+        Vector3 nearDirt = PlanSpace.ToUnity(0.65f, 0.65f, 0.101f);
+        Vector3 farFromDirt = PlanSpace.ToUnity(7.80f, 0.65f, 0.101f);
+        var world = new TestRobotWorld(
+            nearDirt,
+            Quaternion.identity,
+            InitialClockSeconds,
+            static (_, _) => true,
+            grid,
+            timestamp: () => ticks += interval
+        );
+        world.SetPosition(first, firstRobotLocalHit ? nearDirt : farFromDirt);
+        using IDisposable scope = RobotWorld.UseForTest(world);
+        world.AdvanceFrame(Dt);
+        RobotRuntime a = RobotVacState.GetOrCreateState(first);
+        RobotRuntime b = RobotVacState.GetOrCreateState(second);
+
+        bool firstPicked = RobotFloorMap.TryPickNearestDirt(first, a, 0.08f);
+        Assert.Equal(firstRobotLocalHit, firstPicked);
+        long ticksAfterFirst = ticks;
+
+        // Second robot is denied on frame 1: must NOT construct a RouteJob or read uncharged work.
+        world.SetPosition(second, nearDirt);
+        Assert.False(RobotFloorMap.TryPickNearestDirt(second, b, 0.08f));
+        Assert.Equal(ticksAfterFirst, ticks);
+        Assert.Null(b.Route);
+        Assert.True(b.DeferringForDirtRoute);
+        Assert.Equal(0, b.RouteBuffer.Capacity);
+
+        // Next frame: second robot resolves nearby dirt via local fast-path with full buffer capacity still 0.
+        world.AdvanceFrame(Dt);
+        Assert.True(RobotFloorMap.TryPickNearestDirt(second, b, 0.08f));
+        Assert.Null(b.Route);
+        Assert.False(b.DeferringForDirtRoute);
+        Assert.Equal(0, b.RouteBuffer.Capacity);
+        Assert.NotEmpty(second.corners);
+        Assert.Equal(2 * dirt.BlocksW + 3, b.TargetBlockId);
+    }
+
+    private static void AssertSecondRobotAcquiresIndependentJobOnNextFrame(
+        TestRobotWorld world,
+        RobotVac first,
+        RobotVac second,
+        RobotRoutePlanner.RouteJob firstJob,
+        RobotRuntime secondState
+    )
+    {
+        world.AdvanceFrame(Dt);
+        RobotVacLifetime.KeepPassable(first);
+        RobotVacLifetime.TickFinalizer(first);
+        RobotVacLifetime.KeepPassable(second);
+        RobotVacLifetime.TickFinalizer(second);
+        if (second.corners.Count == 0)
+        {
+            Assert.NotNull(secondState.Route);
+            Assert.NotSame(firstJob, secondState.Route);
+        }
     }
 
     private static void ResumeBoth(TestRobotWorld world, RobotVac first, RobotVac second)

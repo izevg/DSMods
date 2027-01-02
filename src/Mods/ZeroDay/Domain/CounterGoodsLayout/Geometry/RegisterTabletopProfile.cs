@@ -23,6 +23,7 @@ public static class RegisterTabletopProfile
     // Peripheral shifts expressed in Register.Right (+right = toward printer/rack, -right = toward PC/POS).
     public const float RightGroupShiftMeters = 0.1600f;
     public const float LeftGroupShiftMeters = -0.1450f;
+    public const float BagStandShiftMeters = 0.1450f;
     public const float EdgeMarginMinimumMeters = 0.0300f;
 
     private const float MinOriginalWidthMeters = 1.56f;

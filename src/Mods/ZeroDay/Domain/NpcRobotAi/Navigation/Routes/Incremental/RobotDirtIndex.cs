@@ -16,10 +16,19 @@ public sealed class RobotDirtIndex(int width, int height, int blocksW, int block
         _snapshot is null
         || !MemoryMarshal.AsBytes(floor).SequenceEqual(MemoryMarshal.AsBytes(_knownFloor.AsSpan()));
 
-    public Snapshot Update(DirtGridSnapshot source, int x0, int y0, int x1, int y1)
+    public Snapshot Update(DirtGridSnapshot source, int x0, int y0, int x1, int y1) =>
+        Update(source, x0, y0, x1, y1, HasFloorChanged(source.Floor));
+
+    public Snapshot Update(
+        DirtGridSnapshot source,
+        int x0,
+        int y0,
+        int x1,
+        int y1,
+        bool floorChanged
+    )
     {
         bool initialized = _snapshot != null;
-        bool floorChanged = HasFloorChanged(source.Floor);
         if (floorChanged)
         {
             x0 = 0;

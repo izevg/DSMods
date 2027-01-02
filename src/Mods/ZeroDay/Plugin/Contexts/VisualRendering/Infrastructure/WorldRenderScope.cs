@@ -1,4 +1,6 @@
+using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using DojinshiShop.ModsBase.Domain.Sdk;
 using DojinshiShop.ZeroDay.Domain.VisualRendering;
 using DojinshiShop.ZeroDay.Domain.VisualRendering.Portals;
@@ -17,12 +19,32 @@ namespace DojinshiShop.ZeroDay.Contexts.VisualRendering;
 
 internal static class WorldRenderScope
 {
+    private const float DimDirectionalIntensityThreshold = 0.05f;
+    private const float DimDirectionalHoldSeconds = 0.25f;
+
+    [StructLayout(LayoutKind.Auto)]
+    private readonly record struct ActiveShadowLight(
+        LightType Type,
+        int CullingMask,
+        Point3 Position,
+        Point3 Forward,
+        float Range
+    );
+
     private static readonly Plane[] s_planes = new Plane[6];
     private static readonly FrustumPlane[] s_frustum = new FrustumPlane[6];
     private static readonly List<Renderer> s_street = [];
     private static readonly List<GameObject> s_roots = [];
     private static readonly List<Renderer> s_hiddenStreet = [];
     private static readonly List<(Renderer Renderer, ShadowCastingMode Mode)> s_hiddenCasters = [];
+    private static readonly List<(Light Light, LightShadows Shadows)> s_suppressedLights = [];
+    private static readonly Dictionary<Light, float> s_dimSince = [];
+    private static readonly HashSet<Light> s_activeDimLights = [];
+    private static readonly List<Light> s_deadDimKeys = [];
+    private static readonly List<ActiveShadowLight> s_shadowLights = [];
+    internal static Action s_restoreFigures = FigureRuntime.Restore;
+    internal static Func<Light?> s_managedSunProvider = static () =>
+        HsTimeOfDay.Instance is { } timeOfDay && timeOfDay != null ? timeOfDay.sun : null;
     private static UniversalRenderPipelineAsset? s_pipeline;
     private static Camera? s_camera;
     private static Camera? s_singleCamera;
@@ -39,6 +61,8 @@ internal static class WorldRenderScope
     private static int s_contextDepth;
 
     internal static FrustumPlane[] Frustum => s_frustum;
+
+    internal static bool StreetVisible { get; private set; } = true;
 
     internal static Point3 Point(Vector3 point) => new(point.x, point.y, point.z);
 
@@ -132,11 +156,9 @@ internal static class WorldRenderScope
         }
     }
 
-    private static void RenderWorld(Camera camera, bool portalCulling, bool behindCamera)
+    internal static PortalView EvaluatePortals(Vector3 eye)
     {
         Expansion expansion = ShopStage.Owned;
-        Vector3 eye = camera.transform.position;
-        float now = Time.unscaledTime;
         PortalView portals = ShopPortals.Evaluate(
             s_frustum,
             Point(eye),
@@ -144,13 +166,49 @@ internal static class WorldRenderScope
             (expansion & Expansion.F2) != Expansion.None,
             0.65f
         );
-        bool indoor = IndoorBudgetLease.Active;
-        Light[] lights =
-            indoor || behindCamera ? Object.FindObjectsByType<Light>(FindObjectsSortMode.None) : [];
-        if (indoor && GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset urp)
+        StreetVisible = portals.Street;
+        return portals;
+    }
+
+    internal static bool TryReadSceneLights(out Light[] lights)
+    {
+        Light[]? found = UnityEngine.Object.FindObjectsByType<Light>(FindObjectsSortMode.None);
+        if (found is null)
         {
-            ObserveAtlas(urp, lights);
-            ApplyDistance(urp, lights, portals, now);
+            lights = [];
+            return false;
+        }
+
+        lights = found;
+        return true;
+    }
+
+    private static void RenderWorld(Camera camera, bool portalCulling, bool behindCamera)
+    {
+        Vector3 eye = camera.transform.position;
+        float now = Time.unscaledTime;
+        PortalView portals = EvaluatePortals(eye);
+        bool indoor = IndoorBudgetLease.Active;
+        bool needLights = indoor || behindCamera;
+        Light[] lights = [];
+        bool lightsComplete = needLights && TryReadSceneLights(out lights);
+
+        if (indoor && lightsComplete)
+        {
+            SuppressDimDirectionalShadows(lights, now);
+            if (GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset urp)
+            {
+                ObserveAtlas(urp, lights);
+                ApplyDistance(urp, lights, portals, now);
+            }
+        }
+        else if (indoor)
+        {
+            IndoorBudgetLease.InvalidateAtlas();
+        }
+        else
+        {
+            s_dimSince.Clear();
         }
 
         if (portalCulling)
@@ -158,9 +216,97 @@ internal static class WorldRenderScope
             UpdateStreet(portals.Street, now);
         }
 
-        if (behindCamera && !portals.Boundary && HsRenderBudget.Instance != null)
+        if (behindCamera && lightsComplete && !portals.Boundary && HsRenderBudget.Instance != null)
         {
-            ApplyCasterFlags(HsRenderBudget.Instance, lights, camera);
+            BuildShadowLightView(lights);
+            ApplyCasterFlags(HsRenderBudget.Instance, camera);
+        }
+    }
+
+    internal static bool IsManagedSunDirectional(Light? light)
+    {
+        Light? managedSun = s_managedSunProvider();
+        return light != null && managedSun != null && light == managedSun;
+    }
+
+    internal static void SuppressDimDirectionalShadows(Light[] lights, float now)
+    {
+        s_activeDimLights.Clear();
+        foreach (Light light in lights)
+        {
+            if (
+                light == null
+                || light.type != LightType.Directional
+                || !CastsShadows(light)
+                || !IsManagedSunDirectional(light)
+                || light.intensity > DimDirectionalIntensityThreshold
+            )
+            {
+                continue;
+            }
+
+            s_activeDimLights.Add(light);
+            if (!s_dimSince.TryGetValue(light, out float since) || now < since)
+            {
+                s_dimSince[light] = now;
+                continue;
+            }
+
+            if (now - since >= DimDirectionalHoldSeconds)
+            {
+                s_suppressedLights.Add((light, light.shadows));
+                light.shadows = LightShadows.None;
+            }
+        }
+
+        PruneDimTimers();
+        s_activeDimLights.Clear();
+    }
+
+    private static void PruneDimTimers()
+    {
+        if (s_dimSince.Count == 0)
+        {
+            return;
+        }
+
+        s_deadDimKeys.Clear();
+        foreach (Light light in s_dimSince.Keys)
+        {
+            if (light == null || !s_activeDimLights.Contains(light))
+            {
+                s_deadDimKeys.Add(light!);
+            }
+        }
+
+        for (int i = 0; i < s_deadDimKeys.Count; i++)
+        {
+            s_dimSince.Remove(s_deadDimKeys[i]);
+        }
+
+        s_deadDimKeys.Clear();
+    }
+
+    private static void BuildShadowLightView(Light[] lights)
+    {
+        s_shadowLights.Clear();
+        foreach (Light light in lights)
+        {
+            if (!CastsShadows(light))
+            {
+                continue;
+            }
+
+            Transform pose = light.transform;
+            s_shadowLights.Add(
+                new ActiveShadowLight(
+                    light.type,
+                    light.cullingMask,
+                    Point(pose.position),
+                    Point(pose.forward),
+                    light.range
+                )
+            );
         }
     }
 
@@ -179,44 +325,103 @@ internal static class WorldRenderScope
 
     internal static void Restore()
     {
-        FigureRuntime.Restore();
-        foreach (Renderer renderer in s_hiddenStreet)
+        s_shadowLights.Clear();
+        try
         {
+            s_restoreFigures();
+        }
+        finally
+        {
+            try
+            {
+                RestoreStreetRenderers();
+            }
+            finally
+            {
+                try
+                {
+                    RestoreHiddenCasters();
+                }
+                finally
+                {
+                    try
+                    {
+                        RestoreSuppressedLights();
+                    }
+                    finally
+                    {
+                        RestoreShadowDistance();
+                    }
+                }
+            }
+        }
+    }
+
+    private static void RestoreStreetRenderers()
+    {
+        for (int i = s_hiddenStreet.Count - 1; i >= 0; i--)
+        {
+            Renderer renderer = s_hiddenStreet[i];
+            s_hiddenStreet.RemoveAt(i);
             if (renderer != null && renderer.forceRenderingOff)
             {
                 renderer.forceRenderingOff = false;
             }
         }
+    }
 
-        s_hiddenStreet.Clear();
-        foreach ((Renderer renderer, ShadowCastingMode mode) in s_hiddenCasters)
+    private static void RestoreHiddenCasters()
+    {
+        for (int i = s_hiddenCasters.Count - 1; i >= 0; i--)
         {
+            (Renderer renderer, ShadowCastingMode mode) = s_hiddenCasters[i];
+            s_hiddenCasters.RemoveAt(i);
             if (renderer != null && renderer.shadowCastingMode == ShadowCastingMode.Off)
             {
                 renderer.shadowCastingMode = mode;
             }
         }
+    }
 
-        s_hiddenCasters.Clear();
-        if (
-            s_pipeline != null
-            && ShadowBudgetAdapter.ShouldRestoreShadowDistance(
-                s_pipeline,
-                s_shadowHandle,
-                s_shadowGeneration,
-                s_writtenDistance,
-                s_authoredDistance,
-                out float restoreTo
-            )
-        )
+    private static void RestoreSuppressedLights()
+    {
+        for (int i = s_suppressedLights.Count - 1; i >= 0; i--)
         {
-            s_pipeline.shadowDistance = restoreTo;
+            (Light light, LightShadows shadows) = s_suppressedLights[i];
+            s_suppressedLights.RemoveAt(i);
+            if (light != null && light.shadows == LightShadows.None)
+            {
+                light.shadows = shadows;
+            }
         }
+    }
 
-        s_pipeline = null;
-        s_shadowHandle = default;
-        s_shadowGeneration = 0;
-        s_camera = null;
+    private static void RestoreShadowDistance()
+    {
+        try
+        {
+            if (
+                s_pipeline != null
+                && ShadowBudgetAdapter.ShouldRestoreShadowDistance(
+                    s_pipeline,
+                    s_shadowHandle,
+                    s_shadowGeneration,
+                    s_writtenDistance,
+                    s_authoredDistance,
+                    out float restoreTo
+                )
+            )
+            {
+                s_pipeline.shadowDistance = restoreTo;
+            }
+        }
+        finally
+        {
+            s_pipeline = null;
+            s_shadowHandle = default;
+            s_shadowGeneration = 0;
+            s_camera = null;
+        }
     }
 
     internal static void Reset()
@@ -226,6 +431,11 @@ internal static class WorldRenderScope
         ResetTimers();
         s_singleCamera = null;
         s_street.Clear();
+        s_dimSince.Clear();
+        s_activeDimLights.Clear();
+        s_deadDimKeys.Clear();
+        s_shadowLights.Clear();
+        StreetVisible = true;
         s_nextStreetScan = 0f;
         s_smallCursor = 0;
         s_stockCursor = 0;
@@ -237,6 +447,7 @@ internal static class WorldRenderScope
     {
         s_deepSince = -1f;
         s_streetAbsentSince = -1f;
+        s_dimSince.Clear();
     }
 
     private static void ObserveAtlas(UniversalRenderPipelineAsset urp, Light[] lights)
@@ -311,13 +522,14 @@ internal static class WorldRenderScope
         }
     }
 
-    private static bool LowSun(Light[] lights)
+    internal static bool LowSun(Light[] lights)
     {
         foreach (Light light in lights)
         {
             if (
                 CastsShadows(light)
                 && light.type == LightType.Directional
+                && light.intensity > DimDirectionalIntensityThreshold
                 && light.transform.forward.y > -0.25f
             )
             {
@@ -397,7 +609,7 @@ internal static class WorldRenderScope
         }
     }
 
-    private static void ApplyCasterFlags(HsRenderBudget budget, Light[] lights, Camera camera)
+    private static void ApplyCasterFlags(HsRenderBudget budget, Camera camera)
     {
         var cameraPlane = new Plane(camera.transform.forward, camera.transform.position);
         var behind = new FrustumPlane(Point(cameraPlane.normal), cameraPlane.distance);
@@ -405,7 +617,7 @@ internal static class WorldRenderScope
         for (int i = 0; i < Mathf.Min(counts, 96); i++)
         {
             s_smallCursor = (s_smallCursor + 1) % counts;
-            TryCull(budget.small[s_smallCursor].r, lights, behind);
+            TryCull(budget.small[s_smallCursor].r, behind);
         }
 
         IReadOnlyList<ShelfSlot> slots = ShelfSlot.All;
@@ -421,7 +633,7 @@ internal static class WorldRenderScope
 
             foreach ((Renderer renderer, _) in state.rs)
             {
-                TryCull(renderer, lights, behind);
+                TryCull(renderer, behind);
                 if (--available == 0)
                 {
                     break;
@@ -430,7 +642,7 @@ internal static class WorldRenderScope
         }
     }
 
-    private static void TryCull(Renderer? renderer, Light[] lights, FrustumPlane cameraPlane)
+    private static void TryCull(Renderer? renderer, FrustumPlane cameraPlane)
     {
         if (
             renderer == null
@@ -460,37 +672,48 @@ internal static class WorldRenderScope
             return;
         }
 
-        foreach (Light light in lights)
+        if (AnyShadowLightReaches(box, 1 << renderer.gameObject.layer))
         {
-            if (!CastsShadows(light) || (light.cullingMask & (1 << renderer.gameObject.layer)) == 0)
+            return;
+        }
+
+        s_hiddenCasters.Add((renderer, renderer.shadowCastingMode));
+        renderer.shadowCastingMode = ShadowCastingMode.Off;
+    }
+
+    private static bool AnyShadowLightReaches(VisibilityBox box, int layerMask)
+    {
+        for (int i = 0; i < s_shadowLights.Count; i++)
+        {
+            ActiveShadowLight light = s_shadowLights[i];
+            if ((light.CullingMask & layerMask) == 0)
             {
                 continue;
             }
 
-            bool reaches = light.type switch
+            bool reaches = light.Type switch
             {
                 LightType.Directional => VisibilityGeometry.DirectionalShadowIntersects(
                     s_frustum,
                     box,
-                    Point(light.transform.forward),
+                    light.Forward,
                     -0.5f
                 ),
                 LightType.Point or LightType.Spot => VisibilityGeometry.LocalShadowIntersects(
                     s_frustum,
                     box,
-                    Point(light.transform.position),
-                    light.range
+                    light.Position,
+                    light.Range
                 ),
                 _ => true,
             };
             if (reaches)
             {
-                return;
+                return true;
             }
         }
 
-        s_hiddenCasters.Add((renderer, renderer.shadowCastingMode));
-        renderer.shadowCastingMode = ShadowCastingMode.Off;
+        return false;
     }
 
     internal static void AddFloors(Vector3 eye, ref int __result)

@@ -108,6 +108,11 @@ internal static partial class CounterSceneReader
         }
 
         Transform unit = register.mat.transform.parent;
+        if (RegisterCounterWidth.HasWidenedUnits)
+        {
+            RegisterCounterWidth.EnsureBagStandShifted(unit);
+        }
+
         int scene = unit.gameObject.scene.handle;
         if (
             Surfaces.TryGetValue(register, out SurfaceCache surface)
