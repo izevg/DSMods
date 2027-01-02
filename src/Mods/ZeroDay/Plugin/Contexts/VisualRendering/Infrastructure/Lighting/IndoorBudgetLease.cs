@@ -1,6 +1,7 @@
 using DojinshiShop.ZeroDay.Domain.VisualRendering;
 using Hshop.Build;
 using Hshop.Exterior;
+using Hshop.Game;
 using Hshop.UI.ViewModels;
 using UnityEngine.Rendering.Universal;
 
@@ -12,6 +13,7 @@ internal static class IndoorBudgetLease
     private static IndoorBudget s_authored;
     private static IndoorBudget s_written;
     private static QualityPreset s_quality;
+    private static bool s_atlasFits;
 
     internal static bool Active => s_urp != null;
 
@@ -32,9 +34,52 @@ internal static class IndoorBudgetLease
         s_authored = s_urp == null ? current : Reconcile(urp, current, quality);
         s_quality = quality;
         s_urp = urp;
+        if (InspectMode.Active != null)
+        {
+            s_atlasFits = false;
+        }
+
         s_written = RenderBudgetPolicy.InRoom(s_authored);
+        s_written = WithAtlas(
+            s_written,
+            ShadowAtlasPolicy.Atlas(s_authored.AtlasResolution, 0, s_atlasFits)
+        );
         Apply(urp, current, s_written);
     }
+
+    internal static void InvalidateAtlas()
+    {
+        s_atlasFits = false;
+        ObserveAtlas(0, known: false);
+    }
+
+    internal static void ObserveAtlas(int tiles, bool known)
+    {
+        UniversalRenderPipelineAsset? urp = s_urp;
+        if (urp == null)
+        {
+            return;
+        }
+
+        s_atlasFits = known && tiles <= 64;
+        IndoorBudget current = Read(urp);
+        s_authored = Reconcile(urp, current, HsQuality.Current);
+        s_quality = HsQuality.Current;
+        s_written = WithAtlas(
+            RenderBudgetPolicy.InRoom(s_authored),
+            ShadowAtlasPolicy.Atlas(s_authored.AtlasResolution, tiles, known)
+        );
+        Apply(urp, current, s_written);
+    }
+
+    private static IndoorBudget WithAtlas(IndoorBudget budget, int atlas) =>
+        new(
+            atlas,
+            budget.LightsPerObject,
+            budget.ShadowSlots,
+            budget.MovingReflectionInterval,
+            budget.StillReflectionInterval
+        );
 
     internal static void Restore()
     {
@@ -45,6 +90,7 @@ internal static class IndoorBudgetLease
         }
 
         s_urp = null;
+        s_atlasFits = false;
         if (urp)
         {
             IndoorBudget current = Read(urp);

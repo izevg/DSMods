@@ -8,11 +8,12 @@ public sealed class RenderingPolicyTests
     [Fact]
     public void ShadowCastersRemainOnThroughThePipelineFadeWithoutEnablingOptedOutStock()
     {
-        Assert.True(RenderBudgetPolicy.CasterDistance(4f, 18f) > 18f);
-        Assert.True(RenderBudgetPolicy.CasterDistance(6f, 18f) > 18f);
-        Assert.Equal(32f, RenderBudgetPolicy.CasterDistance(32f, 18f));
-        Assert.Equal(0f, RenderBudgetPolicy.CasterDistance(0f, 18f));
-        Assert.Equal(-1f, RenderBudgetPolicy.CasterDistance(-1f, 18f));
+        Assert.Equal(4f, RenderBudgetPolicy.StockDistance(32f));
+        Assert.Equal(6f, RenderBudgetPolicy.SmallCasterDistance(32f));
+        Assert.Equal(3f, RenderBudgetPolicy.StockDistance(3f));
+        Assert.Equal(5f, RenderBudgetPolicy.SmallCasterDistance(5f));
+        Assert.Equal(0f, RenderBudgetPolicy.StockDistance(0f));
+        Assert.Equal(-1f, RenderBudgetPolicy.SmallCasterDistance(-1f));
     }
 
     [Fact]
@@ -41,7 +42,9 @@ public sealed class RenderingPolicyTests
             new IndoorBudget(2048, 4, 2, 9, 10),
             RenderBudgetPolicy.InRoom(new IndoorBudget(2048, 4, 2, 9, 10))
         );
-        Assert.Equal(12f, RenderBudgetPolicy.AdditionalShadowDistance(18f));
-        Assert.Equal(7f, RenderBudgetPolicy.AdditionalShadowDistance(7f));
+        Assert.Equal(32f, RenderBudgetPolicy.IndoorShadowDistance(32f, 0f));
+        Assert.Equal(24f, RenderBudgetPolicy.IndoorShadowDistance(32f, 0.375f));
+        Assert.Equal(16f, RenderBudgetPolicy.IndoorShadowDistance(32f, 0.75f));
+        Assert.Equal(12f, RenderBudgetPolicy.IndoorShadowDistance(12f, 1f));
     }
 }
