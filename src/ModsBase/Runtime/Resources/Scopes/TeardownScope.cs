@@ -9,6 +9,8 @@ public sealed class TeardownScope : IDisposable
     private readonly Stack<Action> _callbacks = [];
     private bool _disposed;
 
+    internal int PendingCount => _callbacks.Count;
+
     public void Register(Action cleanup)
     {
         if (_disposed)

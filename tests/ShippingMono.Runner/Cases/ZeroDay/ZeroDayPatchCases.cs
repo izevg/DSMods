@@ -26,10 +26,10 @@ internal static class ZeroDayPatchCases
             ("CounterGoodsLayout", 12),
             ("CounterTapestry", 9),
             ("FloorPlanSafeAreas", 2),
-            ("NpcRobotAi", 35),
+            ("NpcRobotAi", 57),
             ("ProtonPerf", 41),
             ("VisibilityUi", 32),
-            ("VisualRendering", 5),
+            ("VisualRendering", 43),
         };
         var modules =
             (IReadOnlyList<IModModule>)
@@ -81,11 +81,13 @@ internal static class ZeroDayPatchCases
                 "all seven patch leases are active"
             );
             PatchStartupEntry[] entries = leases.SelectMany(lease => lease.Snapshot).ToArray();
-            Program.Require(entries.Length == 136, $"136 registrations, got {entries.Length}");
+            Program.Require(entries.Length == 196, $"196 registrations, got {entries.Length}");
             int transpilers = entries.Count(entry => entry.Kind == HarmonyPatchType.Transpiler);
-            Program.Require(transpilers == 40, $"40 transpilers, got {transpilers}");
+            Program.Require(transpilers == 39, $"39 transpilers, got {transpilers}");
             int originals = entries.Select(entry => entry.Original).Distinct().Count();
-            Program.Require(originals == 95, $"95 distinct originals, got {originals}");
+            Program.Require(originals == 133, $"133 distinct originals, got {originals}");
+            int pairs = entries.Select(entry => (entry.Owner, entry.Original)).Distinct().Count();
+            Program.Require(pairs == 143, $"143 owner-method pairs, got {pairs}");
             foreach (
                 Assembly assembly in entries
                     .Select(entry => entry.Original.Module.Assembly)

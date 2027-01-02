@@ -83,6 +83,7 @@ internal sealed class RobotObstacleIndex
         _dirty = false;
         _recollectAll = false;
         _forceRecollectAll = false;
+        ObstacleEvents.MarkClean();
         _navVersion = navVersion;
         _frame = frame;
         if (changed)
@@ -222,6 +223,7 @@ internal sealed class RobotObstacleIndex
                     _referenceRevision
                 );
                 _referenceFrame = frame;
+                ObstacleEvents.MarkClean();
             }
         }
 

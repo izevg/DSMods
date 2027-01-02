@@ -2,8 +2,9 @@ using System;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using DojinshiShop.ModsBase.Domain.Sdk;
 using DojinshiShop.ModsBase.Runtime.Patching;
-using DojinshiShop.ModsBase.TestKit.Fixtures;
+using DojinshiShop.ModsBase.Runtime.Rendering.Lod;
 using DojinshiShop.ModsBase.TestKit.Harmony;
 using DojinshiShop.ModsBase.TestKit.Unity;
 using DojinshiShop.ZeroDay.Contexts.VisualRendering;
@@ -18,6 +19,19 @@ namespace DojinshiShop.ZeroDay.IntegrationTests;
 [Collection("StaticGameState")]
 public sealed class FigureRestorationDispatchTests
 {
+    private sealed class DummyLodRuntime : IAsyncMeshLodRuntime
+    {
+        public bool HasActiveReadback => false;
+
+        public PortResult<long> TrySubmit(MeshLodRequest request) => new(PortStatus.Busy, 0);
+
+        public void Pump(int frame) { }
+
+        public void Cancel(long ticket) { }
+
+        public void Dispose() { }
+    }
+
     [Fact]
     public void RequiredConsumersHaveFirstPriorityRestorationAndUnpatchCleanly()
     {
@@ -95,9 +109,7 @@ public sealed class FigureRestorationDispatchTests
     [Fact]
     public void RegisterClearTwoBoolOverloadClearsCheckoutTracking()
     {
-        using var cache = new TemporaryDirectory();
-        using var workers = new FigureWorkers(cache.Path);
-        FieldInfo workersField = AccessTools.DeclaredField(typeof(FigureRuntime), "s_workers");
+        using var runtime = new DummyLodRuntime();
         MethodInfo inCheckout = AccessTools.DeclaredMethod(typeof(FigureRuntime), "InCheckout");
         MethodInfo clearFinalizer = AccessTools.DeclaredMethod(
             typeof(FigureRestorationPatches),
@@ -105,7 +117,7 @@ public sealed class FigureRestorationDispatchTests
         );
         try
         {
-            workersField.SetValue(null, workers);
+            FigureRuntime.UseRuntimeForTest(runtime);
             var register = (Register)RuntimeHelpers.GetUninitializedObject(typeof(Register));
             var product = FakeUnityObject.CreateLive<Product>();
 
@@ -117,23 +129,22 @@ public sealed class FigureRestorationDispatchTests
         }
         finally
         {
+            FigureRuntime.UseRuntimeForTest(null);
             FigureRuntime.Reset();
         }
     }
 
     [Fact]
-    public void RegisterBeginPrefixWithNullBasketDoesNotThrowWhenWorkersAreActive()
+    public void RegisterBeginPrefixWithNullBasketDoesNotThrowWhenRuntimeIsActive()
     {
-        using var cache = new TemporaryDirectory();
-        using var workers = new FigureWorkers(cache.Path);
-        FieldInfo workersField = AccessTools.DeclaredField(typeof(FigureRuntime), "s_workers");
+        using var runtime = new DummyLodRuntime();
         MethodInfo checkoutStart = AccessTools.DeclaredMethod(
             typeof(FigureRestorationPatches),
             "CheckoutStart"
         );
         try
         {
-            workersField.SetValue(null, workers);
+            FigureRuntime.UseRuntimeForTest(runtime);
             var register = (Register)RuntimeHelpers.GetUninitializedObject(typeof(Register));
 
             Exception? error = Record.Exception(() => checkoutStart.Invoke(null, [register, null]));
@@ -141,6 +152,7 @@ public sealed class FigureRestorationDispatchTests
         }
         finally
         {
+            FigureRuntime.UseRuntimeForTest(null);
             FigureRuntime.Reset();
         }
     }

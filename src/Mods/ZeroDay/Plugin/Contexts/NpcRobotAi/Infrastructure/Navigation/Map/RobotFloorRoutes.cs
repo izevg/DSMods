@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using DojinshiShop.ModsBase.Domain.Scheduling;
 using DojinshiShop.ZeroDay.Domain.NpcRobotAi;
 using Hshop;
 using Hshop.Game;

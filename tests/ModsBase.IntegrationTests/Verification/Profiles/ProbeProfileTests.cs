@@ -34,7 +34,7 @@ public sealed class ProbeProfileTests
             "unused",
             "test",
             "zero-day-release",
-            "c048bec00feb2047ba379999329254661af1d1752c3e9cebfdda5de6db48c407"
+            "f516a1617e258ec3be618829b0466b23638bf71eda1ed1e8882ce5900f395ffa"
         );
 
         var profile = ProbeProfile.Load(
@@ -50,12 +50,12 @@ public sealed class ProbeProfileTests
         Assert.Equal("com.dojinshishop.zeroday", suite.modGuid);
         Assert.Equal(7, suite.moduleIds.Length);
         Assert.Equal(12, suite.checkIds.Length);
-        Assert.Equal(95, suite.methodSignatures.Length);
-        Assert.Equal(95, suite.patchedMethods);
-        Assert.Equal(101, suite.ownerMethodPairs);
-        Assert.Equal(136, suite.registrations);
+        Assert.Equal(133, suite.methodSignatures.Length);
+        Assert.Equal(133, suite.patchedMethods);
+        Assert.Equal(143, suite.ownerMethodPairs);
+        Assert.Equal(196, suite.registrations);
         Assert.Equal(
-            "b7ab2f05f50d61fda60e7c26e95a11b1ba26d469feef654f296ffe4b6253bd88",
+            "5a28e8f6c46953bae656e6e2e4e882ee3dda1eeb03103c15ddc5800320e1b250",
             suite.registrationSha256
         );
     }

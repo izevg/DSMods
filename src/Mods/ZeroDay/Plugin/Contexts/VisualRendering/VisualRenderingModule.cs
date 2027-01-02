@@ -1,4 +1,5 @@
 using BepInEx.Configuration;
+using DojinshiShop.ModsBase.Domain.Sdk.Hosting;
 using DojinshiShop.ModsBase.Runtime.Hosting;
 using DojinshiShop.ModsBase.Runtime.Patching;
 using DojinshiShop.ModsBase.Runtime.Resources.Scopes;
@@ -12,7 +13,7 @@ using UnityEngine.SceneManagement;
 
 namespace DojinshiShop.ZeroDay.Contexts.VisualRendering;
 
-public sealed class VisualRenderingModule : IModModule
+public sealed class VisualRenderingModule : IModModule, ISdkModule
 {
     internal static PatchAdmission? Admission { get; private set; }
     internal static ConfigEntry<bool>? SmoothShadows { get; set; }
@@ -142,6 +143,13 @@ public sealed class VisualRenderingModule : IModModule
         );
         FigureRestorationPatches.Add(plan);
         return plan;
+    }
+
+    public void Connect(IModContext context)
+    {
+        ShadowBudgetAdapter.Connect(context);
+        FigureProviderCheck.Connect(context);
+        FigureRuntime.Connect(context);
     }
 
     public void Activate(TeardownScope scope)

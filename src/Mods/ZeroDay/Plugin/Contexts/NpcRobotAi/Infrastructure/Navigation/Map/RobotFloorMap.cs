@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using DojinshiShop.ModsBase.Domain.Scheduling;
 using DojinshiShop.ZeroDay.Domain.NpcRobotAi;
 using Hshop;
 using Hshop.Game;
@@ -26,6 +27,7 @@ internal static partial class RobotFloorMap
         TrackedOwners.Clear();
         RobotDirtSource.Reset();
         RobotVacState.ResetAll();
+        ObstacleEvents.MarkClean();
     }
 
     internal static void EvictOwner(CleanSystem? clean)
