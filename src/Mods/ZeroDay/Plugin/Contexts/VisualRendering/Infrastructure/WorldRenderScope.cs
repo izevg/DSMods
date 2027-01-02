@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using DojinshiShop.ModsBase.Domain.Sdk;
 using DojinshiShop.ZeroDay.Domain.VisualRendering;
 using DojinshiShop.ZeroDay.Domain.VisualRendering.Portals;
 using Hshop;
@@ -25,6 +26,8 @@ internal static class WorldRenderScope
     private static UniversalRenderPipelineAsset? s_pipeline;
     private static Camera? s_camera;
     private static Camera? s_singleCamera;
+    private static Handle s_shadowHandle;
+    private static long s_shadowGeneration;
     private static float s_authoredDistance;
     private static float s_writtenDistance;
     private static float s_deepSince = -1f;
@@ -195,12 +198,24 @@ internal static class WorldRenderScope
         }
 
         s_hiddenCasters.Clear();
-        if (s_pipeline != null && s_pipeline.shadowDistance.Equals(s_writtenDistance))
+        if (
+            s_pipeline != null
+            && ShadowBudgetAdapter.ShouldRestoreShadowDistance(
+                s_pipeline,
+                s_shadowHandle,
+                s_shadowGeneration,
+                s_writtenDistance,
+                s_authoredDistance,
+                out float restoreTo
+            )
+        )
         {
-            s_pipeline.shadowDistance = s_authoredDistance;
+            s_pipeline.shadowDistance = restoreTo;
         }
 
         s_pipeline = null;
+        s_shadowHandle = default;
+        s_shadowGeneration = 0;
         s_camera = null;
     }
 
@@ -277,12 +292,20 @@ internal static class WorldRenderScope
         }
 
         s_authoredDistance = urp.shadowDistance;
-        s_writtenDistance = RenderBudgetPolicy.IndoorShadowDistance(
-            s_authoredDistance,
-            now - s_deepSince
-        );
-        if (!s_authoredDistance.Equals(s_writtenDistance))
+        if (
+            ShadowBudgetAdapter.TryBeginShadowDistance(
+                urp,
+                s_authoredDistance,
+                now - s_deepSince,
+                out float written,
+                out Handle handle,
+                out long generation
+            )
+        )
         {
+            s_writtenDistance = written;
+            s_shadowHandle = handle;
+            s_shadowGeneration = generation;
             s_pipeline = urp;
             urp.shadowDistance = s_writtenDistance;
         }

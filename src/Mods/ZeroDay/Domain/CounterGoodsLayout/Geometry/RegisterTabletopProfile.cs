@@ -2,7 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Numerics;
 using System.Runtime.InteropServices;
-using DojinshiShop.ZeroDay.Domain.CounterGoodsLayout.Slicing;
+using DojinshiShop.ModsBase.Domain.Geometry.Slicing;
 
 namespace DojinshiShop.ZeroDay.Domain.CounterGoodsLayout;
 

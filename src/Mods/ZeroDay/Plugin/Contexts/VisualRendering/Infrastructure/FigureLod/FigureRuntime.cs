@@ -1,27 +1,26 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
-using System.Text;
 using BepInEx;
-using BepInEx.Bootstrap;
 using BepInEx.Logging;
-using DojinshiShop.ZeroDay.Domain.VisualRendering.FigureLod;
+using DojinshiShop.ModsBase.Domain.Geometry.Simplification;
+using DojinshiShop.ModsBase.Domain.Sdk;
+using DojinshiShop.ModsBase.Domain.Sdk.Hosting;
+using DojinshiShop.ModsBase.Runtime.Rendering.Lod;
 using Hshop;
 using Hshop.Game;
 using UnityEngine;
-using UnityEngine.Rendering;
 using Object = UnityEngine.Object;
 
 namespace DojinshiShop.ZeroDay.Contexts.VisualRendering;
 
 internal static class FigureRuntime
 {
-    private sealed class Asset(Mesh source, FigureMeshLayout layout, FigureJob job)
+    private sealed class Asset(Mesh source, long ticket, Func<Mesh, bool>? matchesLayout = null)
     {
         internal Mesh Source { get; } = source;
-        internal FigureMeshLayout Layout { get; } = layout;
-        internal FigureJob Job { get; } = job;
+        internal long Ticket { get; } = ticket;
+        internal Func<Mesh, bool>? MatchesLayout { get; } = matchesLayout;
         internal Mesh? Proxy;
         internal Mesh? Visual;
         internal int Seen;
@@ -34,14 +33,92 @@ internal static class FigureRuntime
             if (LastChecked != frame && !Revoked)
             {
                 LastChecked = frame;
-                Revoked = !Layout.Matches(Source);
+                if (MatchesLayout is not null && !MatchesLayout(Source))
+                {
+                    Revoked = true;
+                }
             }
 
             return !Revoked;
         }
     }
 
-    private const string ProviderGuid = "doujinshop.customitems";
+    private sealed class LodSink(int generation) : IMeshLodSink
+    {
+        public bool IsCurrent(long ticket, Mesh source) =>
+            generation == s_generation && source != null && HasOwner(source);
+
+        public void OnReadbackValidated(long ticket)
+        {
+            if (generation == s_generation)
+            {
+                s_probePassed = true;
+            }
+        }
+
+        public bool TryAccept(long ticket, FigureLodKind kind, Mesh result)
+        {
+            if (
+                generation != s_generation
+                || !s_tickets.TryGetValue(ticket, out Asset? asset)
+                || asset.Revoked
+                || asset.Source == null
+                || !HasOwner(asset.Source)
+            )
+            {
+                return false;
+            }
+
+            if (kind == FigureLodKind.VisualLod1)
+            {
+                if (asset.Visual != null)
+                {
+                    Object.Destroy(asset.Visual);
+                }
+
+                asset.Visual = result;
+            }
+            else
+            {
+                if (asset.Proxy != null)
+                {
+                    Object.Destroy(asset.Proxy);
+                }
+
+                asset.Proxy = result;
+            }
+
+            return true;
+        }
+
+        public void Completed(long ticket, PortStatus status)
+        {
+            if (generation != s_generation)
+            {
+                return;
+            }
+
+            if (status == PortStatus.Faulted)
+            {
+                s_failed = true;
+                s_tickets.Remove(ticket);
+                return;
+            }
+
+            if (s_tickets.TryGetValue(ticket, out Asset? asset))
+            {
+                if (status == PortStatus.Stale)
+                {
+                    EvictAsset(asset);
+                    return;
+                }
+
+                asset.Complete = true;
+                s_probePassed |= asset.Proxy != null || asset.Visual != null;
+            }
+        }
+    }
+
     private const string ProbePrefab = "fig_fig3d_lilim";
     private const string KnownBuild = "c95b352ac47c4f4d8b9edad85a7afb19";
     private static readonly ManualLogSource s_log = BepInEx.Logging.Logger.CreateLogSource(
@@ -49,34 +126,63 @@ internal static class FigureRuntime
     );
     private static readonly Dictionary<ShelfItem, FigureBinding> s_bindings = [];
     private static readonly Dictionary<Mesh, Asset> s_assets = [];
-    private static readonly Dictionary<int, Asset> s_tickets = [];
+    private static readonly Dictionary<long, Asset> s_tickets = [];
     private static readonly Dictionary<Register, HashSet<Product>> s_checkout = [];
     private static readonly Dictionary<Product, int> s_mutations = [];
     private static readonly List<FigureBinding> s_swapped = [];
     private static readonly List<ShelfItem> s_expired = [];
     private static readonly List<Mesh> s_unused = [];
     private static readonly List<FigureLodKind> s_kinds = [];
-    private static FigureWorkers? s_workers;
-    private static FigureReadback? s_readback;
+    private static readonly List<long> s_cancelTickets = [];
+
+    private static IModContext? s_context;
+    private static IAsyncMeshLodRuntime? s_hostRuntime;
+    private static AsyncMeshLodRuntime? s_ownedRuntime;
+    private static IAsyncMeshLodRuntime? s_testRuntime;
+    private static Func<Mesh, Func<Mesh, bool>?> s_captureLayout = CaptureLayout;
     private static Material? s_shadowMaterial;
-    private static FigureResult? s_delayed;
     private static int s_generation;
-    private static int s_nextTicket;
-    private static int s_inputTicket;
     private static int s_startedFrame;
-    private static int s_meshFrame = -1;
     private static int s_cursor;
-    private static long s_readbackAt;
     private static bool s_failed;
     private static bool s_probePassed;
     private static bool s_inspecting;
-    private static bool s_checkProvider;
-    private static bool s_validProvider;
     private static bool s_proxyRequested;
     private static bool s_visualRequested;
     private static string s_allowCustom = "";
 
     internal static bool HasBindings => s_bindings.Count != 0;
+
+    internal static void Connect(IModContext context)
+    {
+        if (!context.Services.TryGet(out IAsyncMeshLodRuntime? runtime) || runtime is null)
+        {
+            throw new InvalidOperationException(
+                "VisualRendering requires trusted IAsyncMeshLodRuntime from ModsBase."
+            );
+        }
+
+        s_context = context;
+        s_hostRuntime = runtime;
+        context.OnTeardown(() =>
+        {
+            if (ReferenceEquals(s_context, context))
+            {
+                Reset();
+                s_context = null;
+                s_hostRuntime = null;
+            }
+        });
+    }
+
+    internal static void UseRuntimeForTest(IAsyncMeshLodRuntime? runtime) =>
+        s_testRuntime = runtime;
+
+    internal static void UseLayoutCaptureForTest(Func<Mesh, Func<Mesh, bool>?>? capture) =>
+        s_captureLayout = capture ?? CaptureLayout;
+
+    private static Func<Mesh, bool>? CaptureLayout(Mesh mesh) =>
+        MeshLayoutSnapshot.Capture(mesh) is { } snapshot ? snapshot.Matches : null;
 
     internal static void BeginCamera(Camera camera, bool proxy, bool visual, string allowCustom)
     {
@@ -87,25 +193,18 @@ internal static class FigureRuntime
             return;
         }
 
-        if (
-            SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D12
-            || !SystemInfo.supportsAsyncGPUReadback
-        )
-        {
-            Fail("Direct3D12 async GPU readback is unavailable.");
-            return;
-        }
-
         try
         {
-            s_workers ??= new(Path.Combine(Paths.CachePath, "dsmods_figure_lod"));
-            s_kinds.Clear();
-            if (proxy)
-                s_kinds.Add(FigureLodKind.ShadowProxy);
-            if (visual)
-                s_kinds.Add(FigureLodKind.VisualLod1);
-            CheckProvider(allowCustom);
-            Pump();
+            IAsyncMeshLodRuntime runtime = ResolveRuntime();
+            ShadowBudgetAdapter.ResolveKinds(proxy, visual, s_kinds);
+            if (s_kinds.Count == 0)
+            {
+                return;
+            }
+
+            FigureProviderCheck.Request(allowCustom);
+            FigureProviderCheck.PumpMainThread();
+            runtime.Pump(Time.frameCount);
             if (!s_failed)
             {
                 VisitShelves(camera, allowCustom, proxy, visual);
@@ -119,9 +218,32 @@ internal static class FigureRuntime
                         or NotSupportedException
             )
         {
-            Fail(error.Message, preserveProbe: s_readback?.Submitted == true);
+            Fail(error.Message);
         }
     }
+
+    private static IAsyncMeshLodRuntime ResolveRuntime()
+    {
+        if (s_testRuntime is not null)
+        {
+            return s_testRuntime;
+        }
+
+        if (s_hostRuntime is not null)
+        {
+            return s_hostRuntime;
+        }
+
+        s_ownedRuntime ??= new AsyncMeshLodRuntime(
+            Path.Combine(Paths.CachePath, "dsmods_figure_lod"),
+            s_log.LogInfo,
+            s_log.LogWarning
+        );
+        return s_ownedRuntime;
+    }
+
+    private static IAsyncMeshLodRuntime? ActiveRuntime =>
+        s_testRuntime ?? s_hostRuntime ?? s_ownedRuntime;
 
     private static bool Configure(bool proxy, bool visual)
     {
@@ -131,11 +253,12 @@ internal static class FigureRuntime
             return false;
         }
 
-        if (s_workers is not null && (proxy != s_proxyRequested || visual != s_visualRequested))
+        IAsyncMeshLodRuntime? runtime = ActiveRuntime;
+        if (runtime is not null && (proxy != s_proxyRequested || visual != s_visualRequested))
         {
-            if (s_inputTicket != 0)
+            if (runtime.HasActiveReadback)
             {
-                Pump();
+                runtime.Pump(Time.frameCount);
                 return false;
             }
 
@@ -184,13 +307,14 @@ internal static class FigureRuntime
             )
             {
                 if (
-                    shelf == null
-                    || binding.Filter == null
-                    || binding.Filter.sharedMesh != binding.Original
-                    || binding.Product == null
-                    || binding.Product.Variant != binding.Variant
-                    || frame - binding.LastSeen > 90
+                    binding.MaterialsLengthChanged
+                    && s_assets.TryGetValue(binding.Original, out Asset? changedAsset)
                 )
+                {
+                    changedAsset.Revoked = true;
+                }
+
+                if (IsStaleBinding(shelf, binding, frame))
                 {
                     s_expired.Add(shelf!);
                 }
@@ -199,13 +323,13 @@ internal static class FigureRuntime
             }
 
             binding.LastSeen = frame;
-            if (s_assets.TryGetValue(binding.Original, out Asset asset))
+            if (s_assets.TryGetValue(binding.Original, out Asset? asset))
             {
                 asset.Seen = frame;
                 if (
-                    s_probePassed
+                    asset.Usable(frame)
+                    && s_probePassed
                     && (asset.Proxy != null || asset.Visual != null)
-                    && asset.Usable(frame)
                     && binding.Reduced(camera)
                 )
                 {
@@ -219,12 +343,21 @@ internal static class FigureRuntime
             }
             else if (binding.Renderer.isVisible && (binding.Reduced(camera) || !s_probePassed))
             {
-                Schedule(binding, frame);
+                Schedule(binding, frame, proxy, visual);
             }
         }
 
         Expire(frame);
     }
+
+    private static bool IsStaleBinding(ShelfItem? shelf, FigureBinding binding, int frame) =>
+        shelf == null
+        || binding.Filter == null
+        || binding.Filter.sharedMesh != binding.Original
+        || binding.Product == null
+        || binding.Product.Variant != binding.Variant
+        || binding.MaterialsLengthChanged
+        || frame - binding.LastSeen > 90;
 
     private static FigureBinding? Discover(ShelfItem shelf, string allowCustom)
     {
@@ -255,8 +388,7 @@ internal static class FigureRuntime
             return null;
         }
 
-        Transform prefab = product.data.prefab.transform;
-        Transform? modelPrefab = prefab.Find("Model");
+        Transform? modelPrefab = product.data.prefab.transform.Find("Model");
         if (
             modelPrefab == null
             || !modelPrefab.TryGetComponent(out MeshFilter template)
@@ -269,7 +401,12 @@ internal static class FigureRuntime
         bool builtIn = IsBuiltIn(product);
         bool providerAsset = IsProviderAsset(product, filter.sharedMesh);
         return
-            builtIn || (providerAsset && s_validProvider && HasOptIn(allowCustom, product.data.id))
+            builtIn
+            || (
+                providerAsset
+                && FigureProviderCheck.IsVerified
+                && HasOptIn(allowCustom, product.data.id)
+            )
             ? new(shelf, filter, renderer) { LastSeen = Time.frameCount }
             : null;
     }
@@ -293,7 +430,7 @@ internal static class FigureRuntime
             return true;
         }
 
-        return s_validProvider
+        return FigureProviderCheck.IsVerified
             && HasOptIn(allowCustom, product.data.id)
             && binding.Original != null
             && IsProviderAsset(product, binding.Original);
@@ -318,59 +455,17 @@ internal static class FigureRuntime
         return false;
     }
 
-    private static void CheckProvider(string allowCustom)
-    {
-        if (s_checkProvider || string.IsNullOrWhiteSpace(allowCustom))
-        {
-            return;
-        }
-
-        s_checkProvider = true;
-        if (
-            !Chainloader.PluginInfos.TryGetValue(ProviderGuid, out PluginInfo info)
-            || info.Metadata.Version != new Version(1, 14, 1)
-        )
-        {
-            return;
-        }
-
-        s_workers?.TrySubmit(
-            new(
-                s_generation,
-                0,
-                FigureJobStep.Prepare,
-                [],
-                [],
-                [],
-                0,
-                false,
-                default,
-                default,
-                [],
-                null,
-                null,
-                "",
-                info.Location
-            )
-        );
-    }
-
-    private static void Schedule(FigureBinding binding, int frame)
+    private static void Schedule(FigureBinding binding, int frame, bool proxy, bool visual)
     {
         if (
-            s_inputTicket != 0
-            || s_tickets.Count >= 32
-            || PendingJobs() >= FigureLodPolicy.QueueLimit
-            || (
-                !s_probePassed
-                && (
-                    !string.Equals(
-                        binding.Product.data.prefab.name,
-                        ProbePrefab,
-                        StringComparison.Ordinal
-                    )
-                    || frame <= s_startedFrame
+            !s_probePassed
+            && (
+                !string.Equals(
+                    binding.Product.data.prefab.name,
+                    ProbePrefab,
+                    StringComparison.Ordinal
                 )
+                || frame <= s_startedFrame
             )
         )
         {
@@ -378,253 +473,46 @@ internal static class FigureRuntime
         }
 
         Mesh source = binding.Original;
-        FigureMeshLayout? layout = FigureMeshLayout.Read(source);
-        if (layout is null)
+        Func<Mesh, bool>? layoutCheck = s_captureLayout(source);
+        if (layoutCheck is null)
         {
             return;
         }
 
         Product product = binding.Product;
-        byte[]? immutable = IsBuiltIn(product) ? BuiltInKey(product, layout) : null;
+        MeshSourceIdentity? identity = IsBuiltIn(product)
+            ? new MeshSourceIdentity(
+                Application.buildGUID,
+                product.data.id,
+                product.Variant,
+                "Model"
+            )
+            : null;
         string description =
             $"{product.data.prefab.name}/Model, Unity {Application.unityVersion}, {SystemInfo.operatingSystem}, "
             + $"{SystemInfo.graphicsDeviceName}, {SystemInfo.graphicsDeviceVersion}, VB {source.vertexBufferTarget}, "
-            + $"IB {source.indexBufferTarget}, {layout.Streams} streams, {layout.Slots.Length} slots";
-        var job = new FigureJob(
-            s_generation,
-            ++s_nextTicket,
-            FigureJobStep.Prepare,
-            s_kinds.ToArray(),
-            layout.Channels,
-            layout.Slots,
-            layout.VertexCount,
-            layout.Wide,
-            WorldRenderScope.Point(layout.Bounds.min),
-            WorldRenderScope.Point(layout.Bounds.max),
-            layout.Signature,
-            immutable,
-            null,
+            + $"IB {source.indexBufferTarget}";
+        var request = new MeshLodRequest(
+            source,
+            proxy,
+            visual,
+            identity,
             description,
-            null
+            new LodSink(s_generation)
         );
-        if (s_workers?.TrySubmit(job) == true)
+        PortResult<long> result = ResolveRuntime().TrySubmit(request);
+        if (result.Status == PortStatus.Unavailable)
         {
-            var asset = new Asset(source, layout, job) { Seen = frame };
+            Fail("Direct3D12 async GPU readback is unavailable.");
+            return;
+        }
+
+        if (result.IsReady)
+        {
+            s_startedFrame = frame;
+            var asset = new Asset(source, result.Value, layoutCheck) { Seen = frame };
             s_assets.Add(source, asset);
-            s_tickets.Add(job.Ticket, asset);
-            s_inputTicket = job.Ticket;
-        }
-    }
-
-    private static byte[] BuiltInKey(Product product, FigureMeshLayout layout)
-    {
-        using var data = new MemoryStream();
-        using var writer = new BinaryWriter(data, Encoding.UTF8);
-        writer.Write(Application.buildGUID);
-        writer.Write(product.data.id);
-        writer.Write(product.Variant);
-        writer.Write("Model");
-        writer.Write(layout.Signature.Length);
-        writer.Write(layout.Signature);
-        return data.ToArray();
-    }
-
-    private static int PendingJobs()
-    {
-        int count = 0;
-        foreach (Asset asset in s_tickets.Values)
-        {
-            if (!asset.Complete)
-            {
-                count++;
-            }
-        }
-
-        return count;
-    }
-
-    private static void Pump()
-    {
-        if (!PumpInput() || s_workers is null)
-        {
-            return;
-        }
-
-        if (s_delayed is { } delayed)
-        {
-            if (s_meshFrame == Time.frameCount)
-            {
-                return;
-            }
-
-            s_delayed = null;
-            Accept(delayed);
-        }
-
-        while (s_workers.TryReceive(out FigureResult? result) && result is not null)
-        {
-            if (result.Notice == FigureNotice.MeshReady && s_meshFrame == Time.frameCount)
-            {
-                s_delayed = result;
-                return;
-            }
-
-            Accept(result);
-            if (s_failed)
-            {
-                return;
-            }
-        }
-    }
-
-    private static bool PumpInput()
-    {
-        if (s_readback is not { } readback)
-        {
-            return true;
-        }
-
-        if (readback.Failed)
-        {
-            Fail($"GPU readback failed after {readback.ElapsedMs} ms.");
-            return false;
-        }
-
-        if (
-            readback.Data is { } bytes
-            && s_tickets.TryGetValue(readback.Ticket, out Asset asset)
-            && s_workers?.TrySubmit(asset.Job with { Step = FigureJobStep.Decode, Streams = bytes })
-                == true
-        )
-        {
-            s_readback = null;
-        }
-
-        return true;
-    }
-
-    private static void Accept(FigureResult result)
-    {
-        if (result.Generation != s_generation)
-        {
-            return;
-        }
-
-        if (result.Notice == FigureNotice.CustomProviderVerified)
-        {
-            s_validProvider = true;
-        }
-
-        if (result.Notice == FigureNotice.Failed)
-        {
-            Fail(result.Message ?? "Unknown figure LOD failure.");
-            return;
-        }
-
-        if (!s_tickets.TryGetValue(result.Ticket, out Asset asset))
-        {
-            return;
-        }
-
-        switch (result.Notice)
-        {
-            case FigureNotice.RequestReadback:
-                StartReadback(asset, result.Ticket);
-                break;
-            case FigureNotice.InputValidated:
-                s_probePassed = true;
-                s_inputTicket = 0;
-                s_log.LogInfo(
-                    $"GPU readback PASS in {Time.frameCount - s_startedFrame} frames, "
-                        + $"{(Stopwatch.GetTimestamp() - s_readbackAt) * 1000 / Stopwatch.Frequency} ms."
-                );
-                break;
-            case FigureNotice.MeshReady:
-                Publish(result, asset);
-                break;
-            case FigureNotice.Complete:
-                asset.Complete = true;
-                s_probePassed |= asset.Proxy != null || asset.Visual != null;
-                if (s_inputTicket == result.Ticket)
-                    s_inputTicket = 0;
-                break;
-        }
-    }
-
-    private static void StartReadback(Asset asset, int ticket)
-    {
-        if (asset.Source == null || !HasOwner(asset.Source))
-        {
-            CancelPendingAsset(asset, ticket);
-            return;
-        }
-
-        s_startedFrame = Time.frameCount;
-        s_readbackAt = Stopwatch.GetTimestamp();
-        s_log.LogInfo(
-            $"Probing {asset.Job.Description}, {string.Join("/", asset.Layout.LogicalBytes)} bytes."
-        );
-        s_readback = new(ticket, asset.Layout);
-        if (
-            !s_readback.Request(
-                asset.Source,
-                () => s_workers?.TryMarkReadback(asset.Job.Description) == true
-            )
-        )
-        {
-            bool submitted = s_readback.Submitted;
-            if (!submitted)
-            {
-                s_workers?.ClearReadbackMarker();
-                s_readback = null;
-            }
-
-            Fail("A vertex or index buffer could not be read.", preserveProbe: submitted);
-        }
-    }
-
-    private static void CancelPendingAsset(Asset asset, int ticket)
-    {
-        if (s_inputTicket == ticket)
-        {
-            s_inputTicket = 0;
-        }
-
-        s_tickets.Remove(ticket);
-        if (
-            asset.Source is not null
-            && s_assets.TryGetValue(asset.Source, out Asset current)
-            && ReferenceEquals(current, asset)
-        )
-        {
-            s_assets.Remove(asset.Source);
-        }
-
-        Release(asset);
-        s_workers?.ClearReadbackMarker();
-    }
-
-    private static void Publish(FigureResult result, Asset asset)
-    {
-        FigureGeometry? geometry = result.Geometry;
-        if (geometry is null || !asset.Usable(Time.frameCount) || !HasOwner(asset.Source))
-        {
-            return;
-        }
-
-        s_meshFrame = Time.frameCount;
-        Mesh mesh = FigureUnityMesh.Build(geometry, result.Kind, asset.Layout.Bounds);
-        if (result.Kind == FigureLodKind.VisualLod1)
-        {
-            if (asset.Visual != null)
-                Object.Destroy(asset.Visual);
-            asset.Visual = mesh;
-        }
-        else
-        {
-            if (asset.Proxy != null)
-                Object.Destroy(asset.Proxy);
-            asset.Proxy = mesh;
+            s_tickets.Add(result.Value, asset);
         }
     }
 
@@ -659,6 +547,7 @@ internal static class FigureRuntime
         {
             shader = Shader.Find("Universal Render Pipeline/Lit");
         }
+
         if (shader == null || !shader.isSupported)
         {
             return null;
@@ -679,7 +568,7 @@ internal static class FigureRuntime
     {
         foreach (ShelfItem shelf in s_expired)
         {
-            if (s_bindings.Remove(shelf, out FigureBinding binding))
+            if (s_bindings.Remove(shelf, out FigureBinding? binding))
             {
                 binding.Release();
             }
@@ -688,13 +577,7 @@ internal static class FigureRuntime
         s_expired.Clear();
         foreach ((Mesh source, Asset asset) in s_assets)
         {
-            if (
-                (asset.Complete && (asset.Revoked || frame - asset.Seen > 90))
-                || (
-                    IsDestroyed(source)
-                    && (s_readback is null || s_readback.Ticket != asset.Job.Ticket)
-                )
-            )
+            if (asset.Revoked || (asset.Complete && frame - asset.Seen > 90) || IsDestroyed(source))
             {
                 s_unused.Add(source);
             }
@@ -702,18 +585,25 @@ internal static class FigureRuntime
 
         foreach (Mesh source in s_unused)
         {
-            Asset asset = s_assets[source];
-            Release(asset);
-            if (s_inputTicket == asset.Job.Ticket)
-            {
-                s_inputTicket = 0;
-            }
-
-            s_tickets.Remove(asset.Job.Ticket);
-            s_assets.Remove(source);
+            EvictAsset(s_assets[source]);
         }
 
         s_unused.Clear();
+    }
+
+    private static void EvictAsset(Asset asset)
+    {
+        ActiveRuntime?.Cancel(asset.Ticket);
+        Release(asset);
+        s_tickets.Remove(asset.Ticket);
+        if (
+            asset.Source is not null
+            && s_assets.TryGetValue(asset.Source, out Asset? current)
+            && ReferenceEquals(current, asset)
+        )
+        {
+            s_assets.Remove(asset.Source);
+        }
     }
 
     private static bool IsDestroyed(Mesh mesh) => mesh == null;
@@ -721,9 +611,14 @@ internal static class FigureRuntime
     private static void Release(Asset asset)
     {
         if (asset.Proxy != null)
+        {
             Object.Destroy(asset.Proxy);
+        }
+
         if (asset.Visual != null)
+        {
             Object.Destroy(asset.Visual);
+        }
     }
 
     private static bool InCheckout(Product product)
@@ -742,7 +637,7 @@ internal static class FigureRuntime
     internal static void Checkout(Register register, IEnumerable<Product>? products)
     {
         Restore();
-        if (s_workers is not null && register != null && products is not null)
+        if (ActiveRuntime is not null && register != null && products is not null)
         {
             s_checkout[register] = new(products);
         }
@@ -770,7 +665,7 @@ internal static class FigureRuntime
     internal static Product? BeginMutation(Product? product, bool geometryChanged = false)
     {
         Restore();
-        if (s_workers is null || product == null)
+        if (ActiveRuntime is null || product == null)
         {
             return null;
         }
@@ -779,11 +674,11 @@ internal static class FigureRuntime
         s_mutations[product] = depth + 1;
         if (
             product.TryGetComponent(out ShelfItem shelf)
-            && s_bindings.Remove(shelf, out FigureBinding binding)
+            && s_bindings.Remove(shelf, out FigureBinding? binding)
         )
         {
             binding.Release();
-            if (geometryChanged && s_assets.TryGetValue(binding.Original, out Asset asset))
+            if (geometryChanged && s_assets.TryGetValue(binding.Original, out Asset? asset))
             {
                 asset.Revoked = true;
             }
@@ -820,55 +715,90 @@ internal static class FigureRuntime
         s_swapped.Clear();
     }
 
-    private static void Fail(string detail, bool preserveProbe = true)
+    private static void Fail(string detail)
     {
-        Reset(preserveProbe: preserveProbe);
+        Reset(keepFailed: true);
         s_failed = true;
         s_log.LogWarning($"Figure GPU readback FAIL. {detail}");
     }
 
     internal static void Disable()
     {
-        if (s_workers is not null)
+        if (
+            s_ownedRuntime is not null
+            || s_bindings.Count > 0
+            || s_assets.Count > 0
+            || s_tickets.Count > 0
+            || s_swapped.Count > 0
+            || s_checkout.Count > 0
+            || s_mutations.Count > 0
+            || !ReferenceEquals(s_shadowMaterial, null)
+            || s_proxyRequested
+            || s_visualRequested
+        )
+        {
             Reset();
+        }
     }
 
-    internal static void Reset() => Reset(preserveProbe: false);
+    internal static void Reset() => Reset(keepFailed: false);
 
-    private static void Reset(bool preserveProbe)
+    private static void Reset(bool keepFailed)
     {
         Restore();
         s_generation++;
-        FigureWorkers? workers = s_workers;
-        Action? released =
-            !preserveProbe && workers is not null ? workers.ReleaseProbeAfterCallbacks : null;
-        s_readback?.Cancel(released);
-        workers?.Cancel(clearMarkerOnStop: !preserveProbe && s_readback is null);
-        s_readback = null;
-        s_workers = null;
-        s_delayed = null;
+        if (s_tickets.Count > 0)
+        {
+            s_cancelTickets.Clear();
+            foreach (long ticket in s_tickets.Keys)
+            {
+                s_cancelTickets.Add(ticket);
+            }
+
+            foreach (long ticket in s_cancelTickets)
+            {
+                ActiveRuntime?.Cancel(ticket);
+            }
+
+            s_cancelTickets.Clear();
+        }
+
+        if (s_ownedRuntime is not null)
+        {
+            s_ownedRuntime.Dispose();
+            s_ownedRuntime = null;
+        }
+
         foreach (FigureBinding binding in s_bindings.Values)
+        {
             binding.Release();
+        }
+
         foreach (Asset asset in s_assets.Values)
+        {
             Release(asset);
+        }
+
         if (s_shadowMaterial != null)
+        {
             Object.Destroy(s_shadowMaterial);
+        }
+
         s_shadowMaterial = null;
         s_bindings.Clear();
         s_assets.Clear();
         s_tickets.Clear();
         s_checkout.Clear();
         s_mutations.Clear();
-        s_inputTicket = 0;
-        s_meshFrame = -1;
         s_cursor = 0;
         s_startedFrame = 0;
         s_inspecting = false;
         s_probePassed = false;
-        s_checkProvider = false;
-        s_validProvider = false;
+        s_proxyRequested = false;
+        s_visualRequested = false;
         s_allowCustom = "";
-        if (!preserveProbe)
+        FigureProviderCheck.Reset();
+        if (!keepFailed)
         {
             s_failed = false;
         }

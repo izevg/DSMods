@@ -58,7 +58,8 @@ internal static class RegisterCounterWidth
         Mesh? originalColliderMesh,
         RegisterCounterMeshAdapter.MeshLease meshLease,
         List<PositionChange> positions,
-        List<ShelfSlot> movedSlots
+        List<ShelfSlot> movedSlots,
+        CounterClaim.ClaimLease? claimLease
     )
     {
         internal Transform Unit { get; } = unit;
@@ -69,6 +70,7 @@ internal static class RegisterCounterWidth
         internal RegisterCounterMeshAdapter.MeshLease MeshLease { get; } = meshLease;
         internal List<PositionChange> Positions { get; } = positions;
         internal List<ShelfSlot> MovedSlots { get; } = movedSlots;
+        private CounterClaim.ClaimLease? _claimLease = claimLease;
 
         internal PendingSlotRestore CapturePendingSlots()
         {
@@ -120,6 +122,9 @@ internal static class RegisterCounterWidth
             {
                 CounterSceneReader.InvalidateUnit(Unit);
             }
+
+            _claimLease?.Dispose();
+            _claimLease = null;
         }
     }
 
@@ -212,6 +217,7 @@ internal static class RegisterCounterWidth
     )
     {
         bool committed = false;
+        CounterClaim.ClaimLease? claim = null;
         try
         {
             (float Min, float Max) tabletopRightSpan = ToRightAxisSpan(
@@ -226,7 +232,7 @@ internal static class RegisterCounterWidth
                     right,
                     clerk,
                     tabletopRightSpan
-                )
+                ) || !CounterClaim.TryAcquire(unit, filter, out claim)
             )
             {
                 return false;
@@ -240,13 +246,16 @@ internal static class RegisterCounterWidth
                 originalFilterMesh,
                 collider,
                 originalColliderMesh,
-                meshLease
+                meshLease,
+                claim
             );
+            claim = null;
             committed = true;
             return true;
         }
         finally
         {
+            claim?.Dispose();
             if (!committed)
             {
                 RegisterCounterMeshAdapter.Release(meshLease.Key, deferRetire: false);
@@ -327,7 +336,8 @@ internal static class RegisterCounterWidth
         Mesh? originalFilterMesh,
         MeshCollider? collider,
         Mesh? originalColliderMesh,
-        RegisterCounterMeshAdapter.MeshLease meshLease
+        RegisterCounterMeshAdapter.MeshLease meshLease,
+        CounterClaim.ClaimLease? claim
     )
     {
         List<RegisterPeripheralLayout.PlannedMove> planned =
@@ -342,7 +352,8 @@ internal static class RegisterCounterWidth
             originalColliderMesh,
             meshLease,
             positions,
-            movedSlots
+            movedSlots,
+            claim
         );
 
         try

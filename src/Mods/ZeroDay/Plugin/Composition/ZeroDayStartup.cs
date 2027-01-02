@@ -85,15 +85,7 @@ internal static class ZeroDayStartup
             "zero-day-release.json",
             ZeroDayPlugin.Guid
         );
-        if (
-            !ModsBaseHost.TryConnect(
-                ZeroDayPlugin.Guid,
-                PluginVersion.MinSdk,
-                MaxSdk,
-                out IModHost host,
-                out string reason
-            )
-        )
+        if (!TryConnectFromPlugin(plugin, out IModHost host, out string reason))
         {
             throw new InvalidOperationException(reason);
         }
@@ -128,6 +120,21 @@ internal static class ZeroDayStartup
             throw;
         }
     }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static bool TryConnectFromPlugin(
+        BaseUnityPlugin plugin,
+        out IModHost host,
+        out string reason
+    ) =>
+        ModsBaseHost.TryConnect(
+            plugin,
+            ZeroDayPlugin.Guid,
+            PluginVersion.MinSdk,
+            MaxSdk,
+            out host,
+            out reason
+        );
 
     private static void Publish(IModHost host, ManualLogSource log, TeardownScope scope)
     {

@@ -1,13 +1,12 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Reflection;
 using System.Runtime.CompilerServices;
-using System.Threading;
-using DojinshiShop.ModsBase.TestKit.Fixtures;
+using DojinshiShop.ModsBase.Domain.Geometry.Simplification;
+using DojinshiShop.ModsBase.Domain.Sdk;
+using DojinshiShop.ModsBase.Runtime.Rendering.Lod;
 using DojinshiShop.ModsBase.TestKit.Unity;
 using DojinshiShop.ZeroDay.Contexts.VisualRendering;
-using DojinshiShop.ZeroDay.Domain.VisualRendering.FigureLod;
 using HarmonyLib;
 using Hshop;
 using Hshop.Game;
@@ -29,6 +28,27 @@ public sealed class FigureRollbackTests
     private static bool s_proxyEnabled;
     private static bool s_released;
     private static string s_objectName = "";
+    private static int s_subMeshCount = 1;
+    private static Material[] s_sharedMaterials = [];
+
+    private sealed class StubLodRuntime : IAsyncMeshLodRuntime
+    {
+        internal List<long> CancelledTickets { get; } = [];
+        internal List<MeshLodRequest> Submitted { get; } = [];
+        public bool HasActiveReadback { get; set; }
+
+        public PortResult<long> TrySubmit(MeshLodRequest request)
+        {
+            Submitted.Add(request);
+            return new(PortStatus.Ready, Submitted.Count);
+        }
+
+        public void Pump(int frame) { }
+
+        public void Cancel(long ticket) => CancelledTickets.Add(ticket);
+
+        public void Dispose() { }
+    }
 
     [Theory]
     [InlineData(false, false)]
@@ -59,96 +79,11 @@ public sealed class FigureRollbackTests
     }
 
     [Fact]
-    public void DetachingFigureBeforeReadbackDispatchDoesNotLeaveInflightMarkerOnDisk()
+    public void DestroyedMeshAndStaleCompletionEvictAssetAndCancelRuntimeTicket()
     {
-        using var cache = new TemporaryDirectory();
-        string marker = Path.Combine(cache.Path, "readback.inflight");
-        using var workers = new FigureWorkers(cache.Path);
-        FieldInfo workersField = AccessTools.DeclaredField(typeof(FigureRuntime), "s_workers");
-        FieldInfo ticketsField = AccessTools.DeclaredField(typeof(FigureRuntime), "s_tickets");
-        FieldInfo generationField = AccessTools.DeclaredField(
-            typeof(FigureRuntime),
-            "s_generation"
-        );
-        FieldInfo failedField = AccessTools.DeclaredField(typeof(FigureRuntime), "s_failed");
-        FieldInfo inputTicketField = AccessTools.DeclaredField(
-            typeof(FigureRuntime),
-            "s_inputTicket"
-        );
-        try
-        {
-            int generation = (int)generationField.GetValue(null)!;
-            var job = new FigureJob(
-                generation,
-                1,
-                FigureJobStep.Prepare,
-                [FigureLodKind.VisualLod1],
-                [],
-                [],
-                3,
-                false,
-                default,
-                default,
-                [],
-                null,
-                null,
-                "detached figure",
-                null
-            );
-            Assert.True(workers.TrySubmit(job));
-            FigureResult? result = WaitResult(workers);
-            Assert.NotNull(result);
-            Assert.Equal(FigureNotice.RequestReadback, result!.Notice);
-            Assert.False(File.Exists(marker));
-
-            workersField.SetValue(null, workers);
-            inputTicketField.SetValue(null, 1);
-            Type assetType = typeof(FigureRuntime).GetNestedType("Asset", BindingFlags.NonPublic)!;
-            object asset = RuntimeHelpers.GetUninitializedObject(assetType);
-            FakeUnityObject.SetField(
-                asset,
-                "<Source>k__BackingField",
-                FakeUnityObject.CreateLive<Mesh>()
-            );
-            FakeUnityObject.SetField(asset, "<Job>k__BackingField", job);
-            object tickets = ticketsField.GetValue(null)!;
-            tickets.GetType().GetMethod("Add")!.Invoke(tickets, [1, asset]);
-
-            CompileAccept()(result);
-            Assert.False(File.Exists(marker));
-            Assert.False((bool)failedField.GetValue(null)!);
-            Assert.Equal(0, (int)inputTicketField.GetValue(null)!);
-            Assert.Same(workers, workersField.GetValue(null));
-
-            failedField.SetValue(null, true);
-            CompileReset()();
-            Assert.False((bool)failedField.GetValue(null)!);
-
-            using var abortWorkers = new FigureWorkers(cache.Path);
-            Assert.True(abortWorkers.TryMarkReadback("abort before submit"));
-            Assert.True(File.Exists(marker));
-            Assert.True(abortWorkers.ClearReadbackMarker());
-            Assert.False(File.Exists(marker));
-        }
-        finally
-        {
-            failedField.SetValue(null, false);
-            CompileReset()();
-        }
-    }
-
-    [Fact]
-    public void DestroyedMeshIsImmediatelyEvictedOnCancelBeforeReadbackAndByExpire()
-    {
-        using var cache = new TemporaryDirectory();
-        using var workers = new FigureWorkers(cache.Path);
-        FieldInfo workersField = AccessTools.DeclaredField(typeof(FigureRuntime), "s_workers");
+        using var runtime = new StubLodRuntime();
         FieldInfo assetsField = AccessTools.DeclaredField(typeof(FigureRuntime), "s_assets");
         FieldInfo ticketsField = AccessTools.DeclaredField(typeof(FigureRuntime), "s_tickets");
-        FieldInfo inputTicketField = AccessTools.DeclaredField(
-            typeof(FigureRuntime),
-            "s_inputTicket"
-        );
         FieldInfo generationField = AccessTools.DeclaredField(
             typeof(FigureRuntime),
             "s_generation"
@@ -161,69 +96,38 @@ public sealed class FigureRollbackTests
         var tickets = (System.Collections.IDictionary)ticketsField.GetValue(null)!;
         try
         {
-            workersField.SetValue(null, workers);
+            FigureRuntime.UseRuntimeForTest(runtime);
             int generation = (int)generationField.GetValue(null)!;
 
-            // Case 1: Mesh destroyed before RequestReadback -> CancelPendingAsset must evict from s_assets.
-            var cancelMesh = FakeUnityObject.CreateLive<Mesh>();
-            object cancelAsset = CreatePendingAsset(cancelMesh, generation, ticket: 11);
-            assets.Add(cancelMesh, cancelAsset);
-            tickets.Add(11, cancelAsset);
-            inputTicketField.SetValue(null, 11);
-            FakeUnityObject.MarkDestroyed(cancelMesh);
-            Assert.True(IsUnityNull(cancelMesh));
-
-            CompileAccept()(new FigureResult(generation, 11, FigureNotice.RequestReadback));
-            Assert.False(assets.Contains(cancelMesh));
-            Assert.False(tickets.Contains(11));
-            Assert.Equal(0, (int)inputTicketField.GetValue(null)!);
-
-            // Case 2: Incomplete destroyed Mesh entry still in s_assets -> Expire must evict it cleanly.
             var staleMesh = FakeUnityObject.CreateLive<Mesh>();
-            object staleAsset = CreatePendingAsset(staleMesh, generation, ticket: 12);
+            object staleAsset = CreateAsset(staleMesh, ticket: 11);
             assets.Add(staleMesh, staleAsset);
-            tickets.Add(12, staleAsset);
-            inputTicketField.SetValue(null, 12);
-            FakeUnityObject.MarkDestroyed(staleMesh);
-            Assert.True(IsUnityNull(staleMesh));
+            tickets.Add(11L, staleAsset);
+            Type sinkType = typeof(FigureRuntime).GetNestedType("LodSink", BindingFlags.NonPublic)!;
+            var sink = (IMeshLodSink)Activator.CreateInstance(sinkType, [generation])!;
+
+            sink.Completed(11L, PortStatus.Stale);
+            Assert.False(assets.Contains(staleMesh));
+            Assert.False(tickets.Contains(11L));
+            Assert.Contains(11L, runtime.CancelledTickets);
+
+            var destroyedMesh = FakeUnityObject.CreateLive<Mesh>();
+            object destroyedAsset = CreateAsset(destroyedMesh, ticket: 12);
+            assets.Add(destroyedMesh, destroyedAsset);
+            tickets.Add(12L, destroyedAsset);
+            FakeUnityObject.MarkDestroyed(destroyedMesh);
+            Assert.True(IsUnityNull(destroyedMesh));
 
             expire.Invoke(null, [100]);
-            Assert.False(assets.Contains(staleMesh));
-            Assert.False(tickets.Contains(12));
-            Assert.Equal(0, (int)inputTicketField.GetValue(null)!);
+            Assert.False(assets.Contains(destroyedMesh));
+            Assert.False(tickets.Contains(12L));
+            Assert.Contains(12L, runtime.CancelledTickets);
         }
         finally
         {
+            FigureRuntime.UseRuntimeForTest(null);
             CompileReset()();
         }
-    }
-
-    private static bool IsUnityNull(Object value) => value == null;
-
-    private static object CreatePendingAsset(Mesh source, int generation, int ticket)
-    {
-        Type assetType = typeof(FigureRuntime).GetNestedType("Asset", BindingFlags.NonPublic)!;
-        object asset = RuntimeHelpers.GetUninitializedObject(assetType);
-        var job = new FigureJob(
-            generation,
-            ticket,
-            FigureJobStep.Prepare,
-            [FigureLodKind.VisualLod1],
-            [],
-            [],
-            3,
-            false,
-            default,
-            default,
-            [],
-            null,
-            null,
-            "destroyed mesh",
-            null
-        );
-        FakeUnityObject.SetField(asset, "<Source>k__BackingField", source);
-        FakeUnityObject.SetField(asset, "<Job>k__BackingField", job);
-        return asset;
     }
 
     [Fact]
@@ -253,14 +157,10 @@ public sealed class FigureRollbackTests
         var bindings =
             (Dictionary<ShelfItem, FigureBinding>)
                 AccessTools.DeclaredField(typeof(FigureRuntime), "s_bindings").GetValue(null)!;
-        FieldInfo validProvider = AccessTools.DeclaredField(
-            typeof(FigureRuntime),
-            "s_validProvider"
-        );
         try
         {
             ShopWorld.Extra[productId] = data;
-            validProvider.SetValue(null, true);
+            FigureProviderCheck.SetVerifiedForTest(true);
             bindings[shelf] = binding;
 
             Func<FigureBinding, string, bool> isAllowed = CompileIsAllowed();
@@ -279,35 +179,184 @@ public sealed class FigureRollbackTests
         finally
         {
             ShopWorld.Extra.Remove(productId);
-            validProvider.SetValue(null, false);
+            FigureProviderCheck.Reset();
             bindings.Clear();
             s_mesh = null;
         }
     }
 
-    private static FigureResult? WaitResult(FigureWorkers workers)
+    [Fact]
+    public void MutatingLayoutOnReadyLodRevokesAndEvictsAssetBeforeSwap()
     {
-        for (int i = 0; i < 200; i++)
+        using var runtime = new StubLodRuntime();
+        FieldInfo assetsField = AccessTools.DeclaredField(typeof(FigureRuntime), "s_assets");
+        FieldInfo ticketsField = AccessTools.DeclaredField(typeof(FigureRuntime), "s_tickets");
+        MethodInfo expire = CompileRuntimeAdapter(
+            AccessTools.DeclaredMethod(typeof(FigureRuntime), "Expire"),
+            []
+        );
+        var assets = (System.Collections.IDictionary)assetsField.GetValue(null)!;
+        var tickets = (System.Collections.IDictionary)ticketsField.GetValue(null)!;
+
+        try
         {
-            if (workers.TryReceive(out FigureResult? result) && result is not null)
-            {
-                return result;
-            }
+            FigureRuntime.UseRuntimeForTest(runtime);
+            bool layoutIntact = true;
+            var source = FakeUnityObject.CreateLive<Mesh>();
+            object asset = CreateAsset(source, ticket: 42, matchesLayout: _ => layoutIntact);
+            FakeUnityObject.SetField(asset, "Complete", true);
+            FakeUnityObject.SetField(asset, "Proxy", FakeUnityObject.CreateLive<Mesh>());
+            assets.Add(source, asset);
+            tickets.Add(42L, asset);
 
-            Thread.Sleep(10);
+            MethodInfo usable = asset
+                .GetType()
+                .GetMethod("Usable", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            Assert.True((bool)usable.Invoke(asset, [10])!);
+
+            layoutIntact = false;
+            Assert.True((bool)usable.Invoke(asset, [10])!);
+            Assert.False((bool)usable.Invoke(asset, [11])!);
+            Assert.True(
+                (bool)AccessTools.DeclaredField(asset.GetType(), "Revoked").GetValue(asset)!
+            );
+
+            expire.Invoke(null, [11]);
+            Assert.False(assets.Contains(source));
+            Assert.False(tickets.Contains(42L));
+            Assert.Contains(42L, runtime.CancelledTickets);
         }
-
-        return null;
+        finally
+        {
+            FigureRuntime.UseRuntimeForTest(null);
+            CompileReset()();
+        }
     }
 
-    private static Action<FigureResult> CompileAccept()
+    [Fact]
+    public void DisableWhenLodIsInactiveAllocatesZeroBytesWithConnectedRuntime()
     {
-        var compiled = new Dictionary<MethodInfo, MethodInfo>();
-        return CompileRuntimeAdapter(
-                AccessTools.DeclaredMethod(typeof(FigureRuntime), "Accept"),
-                compiled
-            )
-            .CreateDelegate<Action<FigureResult>>();
+        using var runtime = new StubLodRuntime();
+        try
+        {
+            CompileReset()();
+            FigureRuntime.UseRuntimeForTest(runtime);
+            FigureRuntime.Disable();
+
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 1_000; i++)
+            {
+                FigureRuntime.Disable();
+            }
+
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.Equal(0L, allocated);
+        }
+        finally
+        {
+            FigureRuntime.UseRuntimeForTest(null);
+            CompileReset()();
+        }
+    }
+
+    [Fact]
+    public void ZeroAcceptedMeshCompletionEvictsAssetAndGrowingMaterialsExpiresBindingWithoutThrowing()
+    {
+        using var runtime = new StubLodRuntime();
+        FieldInfo assetsField = AccessTools.DeclaredField(typeof(FigureRuntime), "s_assets");
+        FieldInfo ticketsField = AccessTools.DeclaredField(typeof(FigureRuntime), "s_tickets");
+        FieldInfo generationField = AccessTools.DeclaredField(
+            typeof(FigureRuntime),
+            "s_generation"
+        );
+        var assets = (System.Collections.IDictionary)assetsField.GetValue(null)!;
+        var tickets = (System.Collections.IDictionary)ticketsField.GetValue(null)!;
+        try
+        {
+            FigureRuntime.UseRuntimeForTest(runtime);
+            int generation = (int)generationField.GetValue(null)!;
+            var source = FakeUnityObject.CreateLive<Mesh>();
+            object emptyAsset = CreateAsset(source, ticket: 77);
+            assets.Add(source, emptyAsset);
+            tickets.Add(77L, emptyAsset);
+            Type sinkType = typeof(FigureRuntime).GetNestedType("LodSink", BindingFlags.NonPublic)!;
+            var sink = (IMeshLodSink)Activator.CreateInstance(sinkType, [generation])!;
+
+            sink.Completed(77L, PortStatus.Stale);
+            Assert.False(assets.Contains(source));
+            Assert.False(tickets.Contains(77L));
+
+            // Non-reducible valid mesh completes Ready with zero meshes and stays cached until layout mutates.
+            bool layoutIntact = true;
+            var nonReducibleSource = FakeUnityObject.CreateLive<Mesh>();
+            object nonReducibleAsset = CreateAsset(
+                nonReducibleSource,
+                ticket: 78,
+                matchesLayout: _ => layoutIntact
+            );
+            assets.Add(nonReducibleSource, nonReducibleAsset);
+            tickets.Add(78L, nonReducibleAsset);
+            sink.Completed(78L, PortStatus.Ready);
+            Assert.True(assets.Contains(nonReducibleSource));
+            Assert.True(
+                (bool)
+                    AccessTools
+                        .DeclaredField(nonReducibleAsset.GetType(), "Complete")
+                        .GetValue(nonReducibleAsset)!
+            );
+
+            MethodInfo usable = nonReducibleAsset
+                .GetType()
+                .GetMethod("Usable", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            Assert.True((bool)usable.Invoke(nonReducibleAsset, [10])!);
+            layoutIntact = false;
+            Assert.False((bool)usable.Invoke(nonReducibleAsset, [11])!);
+            MethodInfo expire = CompileRuntimeAdapter(
+                AccessTools.DeclaredMethod(typeof(FigureRuntime), "Expire"),
+                []
+            );
+            expire.Invoke(null, [11]);
+            Assert.False(assets.Contains(nonReducibleSource));
+
+            // Growing mesh subMeshCount and sharedMaterials from 1 to 2 must not throw and must expire binding.
+            Material mat0 = FakeUnityObject.CreateLive<Material>();
+            Material mat1 = FakeUnityObject.CreateLive<Material>();
+            FigureBinding binding = Bind(source, FakeUnityObject.CreateLive<Mesh>());
+            FakeUnityObject.SetField(binding, "_materials", new List<Material>());
+            FakeUnityObject.SetField(binding, "_authoredMaterials", new[] { mat0 });
+            FakeUnityObject.SetField(binding, "_materialStamps", new[] { 123 });
+            s_subMeshCount = 2;
+            s_sharedMaterials = [mat0, mat1];
+
+            Func<FigureBinding, bool> materialsMatch = CompileMaterialsMatch();
+            Assert.False(materialsMatch(binding));
+            Assert.True(binding.MaterialsLengthChanged);
+        }
+        finally
+        {
+            s_sharedMaterials = [];
+            s_subMeshCount = 1;
+            FigureRuntime.UseRuntimeForTest(null);
+            CompileReset()();
+        }
+    }
+
+    private static bool IsUnityNull(Object value) => value == null;
+
+    private static object CreateAsset(
+        Mesh source,
+        long ticket,
+        Func<Mesh, bool>? matchesLayout = null
+    )
+    {
+        Type assetType = typeof(FigureRuntime).GetNestedType("Asset", BindingFlags.NonPublic)!;
+        return Activator.CreateInstance(
+            assetType,
+            BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public,
+            null,
+            [source, ticket, matchesLayout],
+            null
+        )!;
     }
 
     private static Action CompileReset()
@@ -397,8 +446,7 @@ public sealed class FigureRollbackTests
                     or "IsBuiltIn"
                     or "IsProviderAsset"
                     or "Expire"
-                    or "StartReadback"
-                    or "CancelPendingAsset"
+                    or "EvictAsset"
                     or "Release"
                     or "HasOwner"
                     or "Fail"
@@ -457,6 +505,44 @@ public sealed class FigureRollbackTests
         FakeUnityObject.SetField(binding, "_installed", reduced);
         return binding;
     }
+
+    private static Func<FigureBinding, bool> CompileMaterialsMatch()
+    {
+        MethodInfo method = AccessTools.DeclaredMethod(typeof(FigureBinding), "MaterialsMatch");
+        using var code = new DynamicMethodDefinition(method);
+        foreach (var instruction in code.Definition.Body.Instructions)
+        {
+            if (instruction.Operand is MethodReference call)
+            {
+                string? stub = call.Name switch
+                {
+                    "GetSharedMaterials" => nameof(CopySharedMaterials),
+                    "get_subMeshCount" => nameof(GetSubMeshCount),
+                    "HasPropertyBlock" => nameof(NoPropertyBlock),
+                    _ => null,
+                };
+                if (stub is not null)
+                {
+                    instruction.OpCode = CecilCode.Call;
+                    instruction.Operand = code.Module.ImportReference(
+                        AccessTools.DeclaredMethod(typeof(FigureRollbackTests), stub)
+                    );
+                }
+            }
+        }
+
+        return code.Generate().CreateDelegate<Func<FigureBinding, bool>>();
+    }
+
+    private static void CopySharedMaterials(Renderer _, List<Material> target)
+    {
+        target.Clear();
+        target.AddRange(s_sharedMaterials);
+    }
+
+    private static int GetSubMeshCount(Mesh _) => s_subMeshCount;
+
+    private static bool NoPropertyBlock(Renderer _) => false;
 
     private static Action<FigureBinding> CompileRestore()
     {

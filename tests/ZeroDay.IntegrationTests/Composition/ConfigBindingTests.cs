@@ -9,7 +9,7 @@ using DojinshiShop.ModsBase.TestKit.Fixtures;
 using DojinshiShop.ModsBase.TestKit.Harmony;
 using DojinshiShop.ZeroDay.Contexts.CounterGoodsLayout;
 using DojinshiShop.ZeroDay.Contexts.ProtonPerf;
-using DojinshiShop.ZeroDay.Contexts.VisualRendering;
+using DojinshiShop.ZeroDay.IntegrationTests.Composition.Sdk;
 using Xunit;
 
 namespace DojinshiShop.ZeroDay.IntegrationTests;
@@ -18,8 +18,9 @@ namespace DojinshiShop.ZeroDay.IntegrationTests;
 public sealed class ConfigBindingTests
 {
     [Fact]
-    public void FirstRegistrationBindsTheSixteenPublicZeroDaySettings()
+    public void FirstRegistrationBindsTheTwentyOnePublicZeroDaySettings()
     {
+        using var visualSnapshot = new SdkConsumptionTests.VisualConfigSnapshot();
         using TeardownScope hooks = PreserveConfigHooks();
         using var folder = new TemporaryDirectory();
         using var scope = new ManagedPatchCompilation();
@@ -58,8 +59,13 @@ public sealed class ConfigBindingTests
                     ("Modules", "VisualRendering", true),
                     ("ProtonPerf", "CardArtIdleSeconds", 20f),
                     ("ProtonPerf", "ShelfQuietSeconds", 0.30f),
+                    ("VisualRendering", "BehindCameraSmallShadowCulling", true),
+                    ("VisualRendering", "CustomItemsStaticFigures", ""),
                     ("VisualRendering", "DarkenNightSky", true),
+                    ("VisualRendering", "FigureShadowProxy", false),
+                    ("VisualRendering", "FigureVisualLod1", false),
                     ("VisualRendering", "IndoorRenderBudget", true),
+                    ("VisualRendering", "PortalCulling", true),
                     ("VisualRendering", "SmoothStockShadows", true),
                 },
                 config
@@ -77,6 +83,7 @@ public sealed class ConfigBindingTests
     [Fact]
     public void ExistingZeroDaySettingsPreserveDisabledModulesAndZeroWait()
     {
+        using var visualSnapshot = new SdkConsumptionTests.VisualConfigSnapshot();
         using TeardownScope hooks = PreserveConfigHooks();
         using var folder = new TemporaryDirectory();
         string path = Path.Combine(folder.Path, "com.dojinshishop.zeroday.cfg");
@@ -120,13 +127,7 @@ public sealed class ConfigBindingTests
         ConfigEntry<float>? idle = CardArtPatch.ConfiguredIdleSeconds;
         ConfigEntry<float>? quiet = StockRebuildPatch.QuietSeconds;
         ConfigEntry<bool>? widened = RegisterCounterWidth.Enabled;
-        ConfigEntry<bool>? darken = VisualRenderingModule.DarkenSky;
-        ConfigEntry<bool>? smooth = VisualRenderingModule.SmoothShadows;
-        ConfigEntry<bool>? indoor = VisualRenderingModule.IndoorBudget;
         cleanup.Register(() => RegisterCounterWidth.Enabled = widened);
-        cleanup.Register(() => VisualRenderingModule.DarkenSky = darken);
-        cleanup.Register(() => VisualRenderingModule.SmoothShadows = smooth);
-        cleanup.Register(() => VisualRenderingModule.IndoorBudget = indoor);
         cleanup.Register(() => CardArtPatch.ConfiguredIdleSeconds = idle);
         cleanup.Register(() => StockRebuildPatch.QuietSeconds = quiet);
         return cleanup;

@@ -90,7 +90,9 @@ public sealed class CounterTapestryIntegrationTests
         Assert.True(expectedTargets.ToHashSet().SetEquals(targets["CounterTapestry"]));
         Assert.Empty(
             targets
-                .Where(static pair => pair.Key is not ("CounterTapestry" or "CounterGoodsLayout"))
+                .Where(static pair =>
+                    pair.Key is not ("CounterTapestry" or "CounterGoodsLayout" or "VisualRendering")
+                )
                 .SelectMany(static pair => pair.Value)
                 .Intersect(expectedTargets)
         );
@@ -99,6 +101,7 @@ public sealed class CounterTapestryIntegrationTests
             nameof(Register.Clear),
             [typeof(bool), typeof(bool)]
         );
+        AssertVisualRenderingRegisterOverlap(targets, patchInfo, expectedTargets, clear);
         Assert.Equal(
             new[] { "Apply", "Begin", "Clear", "Go", "ScanOne", "TargetPose", "Update" },
             targets["CounterGoodsLayout"]
@@ -116,9 +119,9 @@ public sealed class CounterTapestryIntegrationTests
         Assert.Single(patchInfo[expectedTargets[0]].Transpilers);
         Assert.Equal(2, patchInfo[expectedTargets[1]].Transpilers.Count);
         Assert.DoesNotContain(patchInfo[clear].Transpilers, IsLayoutHandler);
-        Assert.Equal(101, targets.Values.Sum(static originals => originals.Length));
+        Assert.Equal(143, targets.Values.Sum(static originals => originals.Length));
         Assert.Equal(
-            136,
+            196,
             patchInfo.Values.Sum(static patches =>
                 patches
                     .Prefixes.Concat(patches.Postfixes)
@@ -130,7 +133,7 @@ public sealed class CounterTapestryIntegrationTests
                     )
             )
         );
-        Assert.Equal(95, targets.Values.SelectMany(static methods => methods).Distinct().Count());
+        Assert.Equal(133, targets.Values.SelectMany(static methods => methods).Distinct().Count());
         RequirePinnedCatalog(catalog);
     }
 
@@ -164,12 +167,44 @@ public sealed class CounterTapestryIntegrationTests
         );
     }
 
+    private static void AssertVisualRenderingRegisterOverlap(
+        Dictionary<string, MethodBase[]> targets,
+        Dictionary<MethodBase, Patches> patchInfo,
+        MethodBase[] expectedTargets,
+        MethodBase clear
+    )
+    {
+        MethodBase[] shared = [expectedTargets[0], clear];
+        Assert.True(
+            shared.ToHashSet().SetEquals(targets["VisualRendering"].Intersect(expectedTargets))
+        );
+        Assert.All(
+            shared,
+            target =>
+            {
+                Assert.Single(patchInfo[target].Prefixes, IsVisualRenderingFirstHandler);
+                Assert.Single(patchInfo[target].Finalizers, IsVisualRenderingHandler);
+                Assert.DoesNotContain(patchInfo[target].Transpilers, IsVisualRenderingHandler);
+            }
+        );
+    }
+
     private static bool IsLayoutHandler(Patch patch) =>
         string.Equals(
             patch.owner,
             "com.dojinshishop.zeroday.countergoodslayout",
             StringComparison.Ordinal
         );
+
+    private static bool IsVisualRenderingHandler(Patch patch) =>
+        string.Equals(
+            patch.owner,
+            "com.dojinshishop.zeroday.visualrendering",
+            StringComparison.Ordinal
+        );
+
+    private static bool IsVisualRenderingFirstHandler(Patch patch) =>
+        IsVisualRenderingHandler(patch) && patch.priority == Priority.First;
 
     private static (
         Dictionary<string, MethodBase[]> Targets,

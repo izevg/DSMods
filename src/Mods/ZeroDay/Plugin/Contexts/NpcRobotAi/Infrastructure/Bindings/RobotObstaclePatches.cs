@@ -49,6 +49,7 @@ internal static class RobotObstaclePatches
         if (__runOriginal && NpcRobotAiModule.CanPatch)
         {
             RobotFloorMap.MarkObstacleDirty();
+            ObstacleEvents.NotifyDirty(recollect: false);
         }
     }
 
@@ -57,6 +58,7 @@ internal static class RobotObstaclePatches
         if (__runOriginal && NpcRobotAiModule.CanPatch)
         {
             RobotFloorMap.MarkObstacleDirty(__instance, recollect: true);
+            ObstacleEvents.NotifyDirty(recollect: true);
         }
     }
 }

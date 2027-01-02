@@ -4,6 +4,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
+using DojinshiShop.ModsBase.Domain.Sdk.Hosting;
 using DojinshiShop.ModsBase.Runtime.Hosting;
 using DojinshiShop.ModsBase.Runtime.Patching;
 using DojinshiShop.ModsBase.Runtime.Resources.Scopes;
@@ -15,7 +16,7 @@ using UnityEngine.SceneManagement;
 
 namespace DojinshiShop.ZeroDay.Contexts.CounterGoodsLayout;
 
-public sealed class CounterGoodsLayoutModule : IModModule
+public sealed class CounterGoodsLayoutModule : IModModule, ISdkModule
 {
     private static int s_suspended;
     private static PatchAdmission? s_admission;
@@ -108,6 +109,8 @@ public sealed class CounterGoodsLayoutModule : IModModule
         );
         return plan;
     }
+
+    public void Connect(IModContext context) => CounterClaim.Connect(context);
 
     public void Activate(TeardownScope scope)
     {

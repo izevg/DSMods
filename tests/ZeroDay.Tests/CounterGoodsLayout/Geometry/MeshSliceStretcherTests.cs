@@ -2,8 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Numerics;
+using DojinshiShop.ModsBase.Domain.Geometry.Slicing;
 using DojinshiShop.ZeroDay.Domain.CounterGoodsLayout;
-using DojinshiShop.ZeroDay.Domain.CounterGoodsLayout.Slicing;
 using Xunit;
 using static DojinshiShop.ZeroDay.Tests.CounterGoodsLayout.Geometry.SyntheticCounterMeshFixture;
 

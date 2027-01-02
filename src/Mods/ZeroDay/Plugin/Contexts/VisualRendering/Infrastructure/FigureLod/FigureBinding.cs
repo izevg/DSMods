@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
-using DojinshiShop.ZeroDay.Domain.VisualRendering.FigureLod;
+using DojinshiShop.ModsBase.Domain.Geometry.Simplification;
+using DojinshiShop.ModsBase.Domain.Sdk.Leases;
 using Hshop;
 using Hshop.Game;
 using UnityEngine;
@@ -14,6 +15,7 @@ internal sealed class FigureBinding(ShelfItem shelf, MeshFilter filter, MeshRend
     private Material[]? _authoredMaterials;
     private int[]? _materialStamps;
     private Mesh? _installed;
+    private ILease? _meshLease;
     private MeshFilter? _proxyFilter;
     private Mesh? _shadowMesh;
     private MeshRenderer? _proxy;
@@ -28,6 +30,7 @@ internal sealed class FigureBinding(ShelfItem shelf, MeshFilter filter, MeshRend
     private ProductData Data { get; } = shelf.product.data;
     internal int Variant { get; } = shelf.product.Variant;
     internal int LastSeen { get; set; }
+    internal bool MaterialsLengthChanged { get; private set; }
 
     internal bool Eligible()
     {
@@ -68,6 +71,12 @@ internal sealed class FigureBinding(ShelfItem shelf, MeshFilter filter, MeshRend
     private bool MaterialsMatch()
     {
         Renderer.GetSharedMaterials(_materials);
+        if (_authoredMaterials is not null && _authoredMaterials.Length != _materials.Count)
+        {
+            MaterialsLengthChanged = true;
+            return false;
+        }
+
         if (_materials.Count != Original.subMeshCount || Renderer.HasPropertyBlock())
         {
             return false;
@@ -179,8 +188,9 @@ internal sealed class FigureBinding(ShelfItem shelf, MeshFilter filter, MeshRend
             return;
         }
 
-        if (visual != null)
+        if (visual != null && ShadowBudgetAdapter.TryAcquireSharedMesh(Filter, out ILease? lease))
         {
+            _meshLease = lease;
             _installed = visual;
             Filter.sharedMesh = visual;
         }
@@ -259,6 +269,8 @@ internal sealed class FigureBinding(ShelfItem shelf, MeshFilter filter, MeshRend
 
         _installed = null;
         _originalShadow = null;
+        _meshLease?.Dispose();
+        _meshLease = null;
     }
 
     internal void Release()
