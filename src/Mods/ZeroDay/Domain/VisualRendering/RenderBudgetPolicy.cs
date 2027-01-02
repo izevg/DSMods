@@ -23,12 +23,13 @@ public static class RenderBudgetPolicy
 {
     private const int IndoorShadowSlotLimit = 4;
 
-    // Preserve native opt-outs. Add margin because the budget measures each
-    // renderer or slot at one point and a caster can extend closer to the camera.
-    public static float CasterDistance(float authored, float pipelineDistance) =>
-        authored > 0 && float.IsFinite(pipelineDistance) && pipelineDistance > 0
-            ? MathF.Max(authored, pipelineDistance * 1.25f)
-            : authored;
+    public static float StockDistance(float authored) => MathF.Min(authored, 4f);
+
+    public static float SmallCasterDistance(float authored) => MathF.Min(authored, 6f);
+
+    public static float IndoorShadowDistance(float authored, float secondsInside) =>
+        authored
+        + (MathF.Min(authored, 16f) - authored) * Math.Clamp(secondsInside / 0.75f, 0f, 1f);
 
     public static IndoorBudget InRoom(IndoorBudget authored) =>
         new(
@@ -40,6 +41,4 @@ public static class RenderBudgetPolicy
             Math.Max(authored.MovingReflectionInterval, 8),
             Math.Max(authored.StillReflectionInterval, 8)
         );
-
-    public static float AdditionalShadowDistance(float authored) => MathF.Min(authored, 12f);
 }

@@ -39,6 +39,17 @@ public sealed class RenderBudgetDispatchTests
     private static int s_movingInterval;
     private static int s_stillInterval;
     private static BeforeBudget? s_prefix;
+    private static string? s_requestedScene;
+    private static RenderTexture? s_targetTexture;
+    private static InspectMode? s_inspectMode;
+    private static Dictionary<Light, UniversalAdditionalLightData>? s_lightData;
+    private static Dictionary<Transform, Vector3>? s_lightPositions;
+    private static Dictionary<Component, Transform>? s_lightTransforms;
+    private static Transform? s_worldTransform;
+    private static Transform? s_streetTransform;
+    private static Transform? s_buildingsTransform;
+    private static MeshRenderer[]? s_streetRenderers;
+    private static MeshRenderer[]? s_buildingRenderers;
 
     private delegate void BeforeBudget(
         HsRenderBudget __instance,
@@ -109,10 +120,10 @@ public sealed class RenderBudgetDispatchTests
         }
 
         lateUpdate(budget);
-        Assert.True(StockBatcher.ShadowDistance > urp.shadowDistance);
+        Assert.Equal(4f, StockBatcher.ShadowDistance);
         Assert.Equal(4f, HsRenderBudget.StockShadowDistance);
         Assert.Equal(6f, HsRenderBudget.SmallCasterDistance);
-        Assert.Equal((4096, 6, 4, 8, 8), CurrentLimits(urp));
+        Assert.Equal((8192, 6, 4, 8, 8), CurrentLimits(urp));
 
         s_cameraPosition = outside;
         lateUpdate(budget);
@@ -120,7 +131,7 @@ public sealed class RenderBudgetDispatchTests
 
         s_cameraPosition = inside;
         lateUpdate(budget);
-        Assert.Equal((4096, 6, 4, 8, 8), CurrentLimits(urp));
+        Assert.Equal((8192, 6, 4, 8, 8), CurrentLimits(urp));
         lease.Dispose();
 
         Assert.Equal((8192, 8, -1, 5, 4), CurrentLimits(urp));
@@ -160,6 +171,17 @@ public sealed class RenderBudgetDispatchTests
             .CreateDelegate<Action>();
         state.Register(restore);
         update(urp, true);
+        var observe = CompileAdapter(
+                AccessTools.DeclaredMethod(
+                    typeof(IndoorBudgetLease),
+                    nameof(IndoorBudgetLease.ObserveAtlas)
+                ),
+                compiled
+            )
+            .CreateDelegate<Action<int, bool>>();
+        observe(128, true);
+        Assert.Equal((8192, 6, 4, 8, 8), CurrentLimits(urp));
+        observe(64, true);
         Assert.Equal((4096, 6, 4, 8, 8), CurrentLimits(urp));
 
         // Replay the three lease-owned writes from the shipping HsQuality.Apply.
@@ -180,6 +202,338 @@ public sealed class RenderBudgetDispatchTests
 
         Assert.Equal((2048, 6, -1, 6, 4), CurrentLimits(urp));
     }
+
+    [Fact]
+    public void WorldRenderScopeDiscoversExteriorStreetGroupsInShopScene()
+    {
+        using TeardownScope state = CaptureState();
+        s_requestedScene = null;
+        s_worldTransform = FakeUnityObject.CreateLive<Transform>();
+        s_streetTransform = FakeUnityObject.CreateLive<Transform>();
+        s_buildingsTransform = FakeUnityObject.CreateLive<Transform>();
+        s_streetRenderers = [FakeUnityObject.CreateLive<MeshRenderer>()];
+        s_buildingRenderers = [FakeUnityObject.CreateLive<MeshRenderer>()];
+        state.Register(() =>
+        {
+            s_requestedScene = null;
+            s_worldTransform = null;
+            s_streetTransform = null;
+            s_buildingsTransform = null;
+            s_streetRenderers = null;
+            s_buildingRenderers = null;
+            WorldRenderScope.Reset();
+        });
+
+        var scan = CompileAdapter(
+                AccessTools.DeclaredMethod(
+                    typeof(WorldRenderScope),
+                    nameof(WorldRenderScope.ScanStreetGroups)
+                ),
+                []
+            )
+            .CreateDelegate<Action>();
+        scan();
+
+        Assert.Equal(HsFirstScene.ShopScene, s_requestedScene);
+        Assert.Equal("Shop", s_requestedScene);
+        Assert.Equal(2, WorldRenderScope.StreetRendererCount);
+    }
+
+    [Fact]
+    public void AllocateTiersAccountsExactMediumTileCostAndKeepsAllFourNewMapsWithFourFadingMaps()
+    {
+        using TeardownScope state = CaptureState();
+        UniversalRenderPipelineAsset urp = CreatePipeline();
+        s_pipeline = urp;
+        s_lightData = [];
+        s_lightPositions = [];
+        s_lightTransforms = [];
+        var compiled = new Dictionary<MethodInfo, MethodInfo>();
+        var update = CompileAdapter(
+                AccessTools.DeclaredMethod(
+                    typeof(IndoorBudgetLease),
+                    nameof(IndoorBudgetLease.Update)
+                ),
+                compiled
+            )
+            .CreateDelegate<Action<UniversalRenderPipelineAsset, bool>>();
+        var restore = CompileAdapter(
+                AccessTools.DeclaredMethod(
+                    typeof(IndoorBudgetLease),
+                    nameof(IndoorBudgetLease.Restore)
+                ),
+                compiled
+            )
+            .CreateDelegate<Action>();
+        state.Register(() =>
+        {
+            s_pipeline = null;
+            s_lightData = null;
+            s_lightPositions = null;
+            s_lightTransforms = null;
+            LocalLightBudget.Reset();
+            restore();
+        });
+        update(urp, true);
+
+        var budget = FakeUnityObject.CreateLive<HsRenderBudget>();
+        FakeUnityObject.SetField(budget, "lights", new List<HsRenderBudget.Lit>());
+        FakeUnityObject.SetField(budget, "ranked", new List<(int i, float score)>());
+        FakeUnityObject.SetField(budget, "keep", new HashSet<int>());
+        FakeUnityObject.SetField(budget, "fresh", new List<int>());
+        FakeUnityObject.SetField(budget, "sharpSet", new HashSet<int>());
+        FakeUnityObject.SetField(budget, "lowSet", new HashSet<int>());
+        for (int i = 0; i < 4; i++)
+        {
+            var light = FakeUnityObject.CreateLive<Light>();
+            var transform = FakeUnityObject.CreateLive<Transform>();
+            var data = FakeUnityObject.CreateLive<UniversalAdditionalLightData>();
+            s_lightTransforms[light] = transform;
+            s_lightPositions[transform] = new Vector3(4f, 0f, i * 0.25f);
+            s_lightData[light] = data;
+            budget.lights.Add(new HsRenderBudget.Lit { l = light });
+            budget.ranked.Add((i, 4f + i * 0.1f));
+            budget.keep.Add(i);
+            budget.fresh.Add(i);
+            budget.sharpSet.Add(i);
+        }
+
+        var allocate = CompileAdapter(
+                AccessTools.DeclaredMethod(
+                    typeof(LocalLightBudget),
+                    nameof(LocalLightBudget.AllocateTiers)
+                ),
+                compiled
+            )
+            .CreateDelegate<
+                Func<HsRenderBudget, Vector3, float, int, int, int, int, int, int, int>
+            >();
+
+        int activeTiles = allocate(budget, Vector3.zero, 10f, 16, 4, 1, 64, 16, 64);
+        Assert.Equal(16, activeTiles);
+        Assert.Equal(32, activeTiles + 16);
+        Assert.Equal(4, budget.keep.Count);
+        Assert.Empty(budget.sharpSet);
+
+        int trimmedTiles = allocate(budget, Vector3.zero, 10.5f, 16, 4, 1, 64, 52, 64);
+        Assert.Equal(12, trimmedTiles);
+        Assert.Equal(3, budget.keep.Count);
+    }
+
+    [Fact]
+    public void FarShadowLowSetLightStaysLowTierAndMatchesAccountedTiles()
+    {
+        using TeardownScope state = CaptureState();
+        UniversalRenderPipelineAsset urp = CreatePipeline();
+        s_pipeline = urp;
+        s_lightData = [];
+        s_lightPositions = [];
+        s_lightTransforms = [];
+        var compiled = new Dictionary<MethodInfo, MethodInfo>();
+        var update = CompileMethod<Action<UniversalRenderPipelineAsset, bool>>(
+            typeof(IndoorBudgetLease),
+            nameof(IndoorBudgetLease.Update),
+            compiled
+        );
+        var restore = CompileMethod<Action>(
+            typeof(IndoorBudgetLease),
+            nameof(IndoorBudgetLease.Restore),
+            compiled
+        );
+        var allocate = CompileMethod<
+            Func<HsRenderBudget, Vector3, float, int, int, int, int, int, int, int>
+        >(typeof(LocalLightBudget), nameof(LocalLightBudget.AllocateTiers), compiled);
+        var desiredTier = CompileMethod<Func<UniversalAdditionalLightData, int, int>>(
+            typeof(LocalLightBudget),
+            nameof(LocalLightBudget.DesiredTier),
+            compiled
+        );
+        state.Register(() =>
+        {
+            s_pipeline = null;
+            s_lightData = null;
+            s_lightPositions = null;
+            s_lightTransforms = null;
+            LocalLightBudget.Reset();
+            restore();
+        });
+        update(urp, true);
+
+        HsRenderBudget budget = CreateSpotBudget(5, out UniversalAdditionalLightData[] lightData);
+        // Seed all 5 spots as Medium on an earlier tick, then move spot 4 into lowSet (-hsFarShadows 1).
+        Assert.Equal(20, allocate(budget, Vector3.zero, 10f, 16, 4, 1, 64, 0, 80));
+        budget.lowSet.Add(4);
+
+        int activeTiles = allocate(budget, Vector3.zero, 10.5f, 16, 4, 1, 64, 0, 65);
+        Assert.Equal(17, activeTiles);
+        Assert.Equal(1, desiredTier(lightData[0], 1));
+        Assert.Equal(1, desiredTier(lightData[1], 1));
+        Assert.Equal(1, desiredTier(lightData[2], 1));
+        Assert.Equal(1, desiredTier(lightData[3], 1));
+        Assert.Equal(0, desiredTier(lightData[4], 0));
+    }
+
+    private static HsRenderBudget CreateSpotBudget(
+        int count,
+        out UniversalAdditionalLightData[] lightData
+    )
+    {
+        var budget = FakeUnityObject.CreateLive<HsRenderBudget>();
+        FakeUnityObject.SetField(budget, "lights", new List<HsRenderBudget.Lit>());
+        FakeUnityObject.SetField(budget, "ranked", new List<(int i, float score)>());
+        FakeUnityObject.SetField(budget, "keep", new HashSet<int>());
+        FakeUnityObject.SetField(budget, "fresh", new List<int>());
+        FakeUnityObject.SetField(budget, "sharpSet", new HashSet<int>());
+        FakeUnityObject.SetField(budget, "lowSet", new HashSet<int>());
+        lightData = new UniversalAdditionalLightData[count];
+        for (int i = 0; i < count; i++)
+        {
+            var light = FakeUnityObject.CreateLive<Light>();
+            var transform = FakeUnityObject.CreateLive<Transform>();
+            var data = FakeUnityObject.CreateLive<UniversalAdditionalLightData>();
+            lightData[i] = data;
+            s_lightTransforms![light] = transform;
+            s_lightPositions![transform] = new Vector3(4f, 0f, i * 0.25f);
+            s_lightData![light] = data;
+            budget.lights.Add(new HsRenderBudget.Lit { l = light });
+            budget.ranked.Add((i, 4f + i * 0.1f));
+            budget.keep.Add(i);
+            budget.fresh.Add(i);
+            budget.sharpSet.Add(i);
+        }
+
+        return budget;
+    }
+
+    [Fact]
+    public void InspectAndMultiCameraInvalidateStaleAtlasFit()
+    {
+        var shop = FakeUnityObject.CreateLive<ShopGame>();
+        shop.cam = FakeUnityObject.CreateLive<Camera>();
+        using IDisposable shopInstance = UnityRuntimeStubs.UseShopInstance(shop);
+        using TeardownScope state = CaptureState();
+        UniversalRenderPipelineAsset urp = CreatePipeline();
+        s_pipeline = urp;
+        s_targetTexture = null;
+        var compiled = new Dictionary<MethodInfo, MethodInfo>();
+        var update = CompileMethod<Action<UniversalRenderPipelineAsset, bool>>(
+            typeof(IndoorBudgetLease),
+            nameof(IndoorBudgetLease.Update),
+            compiled
+        );
+        var observe = CompileMethod<Action<int, bool>>(
+            typeof(IndoorBudgetLease),
+            nameof(IndoorBudgetLease.ObserveAtlas),
+            compiled
+        );
+        var restore = CompileMethod<Action>(
+            typeof(IndoorBudgetLease),
+            nameof(IndoorBudgetLease.Restore),
+            compiled
+        );
+        var beginContext = CompileMethod<
+            Action<UnityEngine.Rendering.ScriptableRenderContext, List<Camera>>
+        >(typeof(WorldRenderScope), nameof(WorldRenderScope.BeginContext), compiled);
+        var endContext = CompileMethod<
+            Action<UnityEngine.Rendering.ScriptableRenderContext, List<Camera>>
+        >(typeof(WorldRenderScope), nameof(WorldRenderScope.EndContext), compiled);
+        state.Register(() =>
+        {
+            s_inspectMode = null;
+            s_targetTexture = null;
+            s_pipeline = null;
+            restore();
+            WorldRenderScope.Reset();
+        });
+
+        update(urp, true);
+        observe(64, true);
+        Assert.Equal(4096, urp.additionalLightsShadowmapResolution);
+
+        s_inspectMode = FakeUnityObject.CreateLive<InspectMode>();
+        update(urp, true);
+        Assert.Equal(8192, urp.additionalLightsShadowmapResolution);
+
+        s_inspectMode = null;
+        update(urp, true);
+        Assert.Equal(8192, urp.additionalLightsShadowmapResolution);
+
+        observe(64, true);
+        Assert.Equal(4096, urp.additionalLightsShadowmapResolution);
+
+        var otherCam = FakeUnityObject.CreateLive<Camera>();
+        beginContext(default, [shop.cam, otherCam]);
+        endContext(default, [shop.cam, otherCam]);
+        Assert.Equal(8192, urp.additionalLightsShadowmapResolution);
+        update(urp, true);
+        Assert.Equal(8192, urp.additionalLightsShadowmapResolution);
+    }
+
+    [Fact]
+    public void TargetTextureCameraBypassesWorldScopeAndInvalidatesAtlas()
+    {
+        var shop = FakeUnityObject.CreateLive<ShopGame>();
+        shop.cam = FakeUnityObject.CreateLive<Camera>();
+        using IDisposable shopInstance = UnityRuntimeStubs.UseShopInstance(shop);
+        using TeardownScope state = CaptureState();
+        UniversalRenderPipelineAsset urp = CreatePipeline();
+        s_pipeline = urp;
+        s_targetTexture = null;
+        var compiled = new Dictionary<MethodInfo, MethodInfo>();
+        var update = CompileMethod<Action<UniversalRenderPipelineAsset, bool>>(
+            typeof(IndoorBudgetLease),
+            nameof(IndoorBudgetLease.Update),
+            compiled
+        );
+        var observe = CompileMethod<Action<int, bool>>(
+            typeof(IndoorBudgetLease),
+            nameof(IndoorBudgetLease.ObserveAtlas),
+            compiled
+        );
+        var restore = CompileMethod<Action>(
+            typeof(IndoorBudgetLease),
+            nameof(IndoorBudgetLease.Restore),
+            compiled
+        );
+        var isWorldCamera = CompileMethod<Func<Camera?, bool>>(
+            typeof(WorldRenderScope),
+            nameof(WorldRenderScope.IsWorldCamera),
+            compiled
+        );
+        var beginContext = CompileMethod<
+            Action<UnityEngine.Rendering.ScriptableRenderContext, List<Camera>>
+        >(typeof(WorldRenderScope), nameof(WorldRenderScope.BeginContext), compiled);
+        var endContext = CompileMethod<
+            Action<UnityEngine.Rendering.ScriptableRenderContext, List<Camera>>
+        >(typeof(WorldRenderScope), nameof(WorldRenderScope.EndContext), compiled);
+        state.Register(() =>
+        {
+            s_targetTexture = null;
+            s_pipeline = null;
+            restore();
+            WorldRenderScope.Reset();
+        });
+
+        update(urp, true);
+        observe(64, true);
+        Assert.Equal(4096, urp.additionalLightsShadowmapResolution);
+        Assert.True(isWorldCamera(shop.cam));
+
+        s_targetTexture = FakeUnityObject.CreateLive<RenderTexture>();
+        Assert.False(isWorldCamera(shop.cam));
+        beginContext(default, [shop.cam]);
+        endContext(default, [shop.cam]);
+        Assert.Equal(8192, urp.additionalLightsShadowmapResolution);
+    }
+
+    private static TDelegate CompileMethod<TDelegate>(
+        Type type,
+        string name,
+        Dictionary<MethodInfo, MethodInfo> compiled
+    )
+        where TDelegate : Delegate =>
+        CompileAdapter(AccessTools.DeclaredMethod(type, name), compiled)
+            .CreateDelegate<TDelegate>();
 
     private static PatchLease InstallWithEngineStubs(
         VisualRenderingModule module,
@@ -296,8 +650,27 @@ public sealed class RenderBudgetDispatchTests
             ),
             (nameof(HsQuality), "get_Current") => nameof(CurrentQuality),
             (nameof(QualitySettings), "get_shadowDistance") => nameof(FallbackShadowDistance),
-            (nameof(Component), "get_transform") => nameof(NoTransform),
-            (nameof(Transform), "get_position") => nameof(CameraPosition),
+            (nameof(Component), "get_transform") => nameof(ResolveTransform),
+            (nameof(GameObject), "get_transform") => nameof(WorldTransform),
+            (nameof(Transform), "get_position") => nameof(ResolvePosition),
+            (nameof(Transform), "Find") => nameof(FindChildTransform),
+            (nameof(Component), "GetComponentsInChildren") => nameof(GetGroupRenderers),
+            (nameof(UnityEngine.Object), "get_name") => nameof(WorldObjectName),
+            (nameof(UnityEngine.SceneManagement.SceneManager), "GetSceneByName") => nameof(
+                LookupScene
+            ),
+            (nameof(UnityEngine.SceneManagement.Scene), "IsValid") => nameof(SceneIsValid),
+            (nameof(UnityEngine.SceneManagement.Scene), "get_isLoaded") => nameof(SceneIsLoaded),
+            (nameof(UnityEngine.SceneManagement.Scene), "GetRootGameObjects") => nameof(
+                PopulateSceneRoots
+            ),
+            (nameof(Camera), "get_cameraType") => nameof(GameCameraType),
+            (nameof(Camera), "get_targetTexture") => nameof(CameraTargetTexture),
+            (nameof(InspectMode), "get_Active") => nameof(ActiveInspectMode),
+            (nameof(Light), "get_type") => nameof(SpotLightType),
+            (nameof(Component), "TryGetComponent") => nameof(TryGetLightData),
+            (nameof(UniversalAdditionalLightData), "get_additionalLightsShadowResolutionTier") =>
+                nameof(HighShadowTier),
             (nameof(HsGlassReflections), "set_Off") => nameof(SetGlassOff),
             (nameof(UnityEngine.Object), "FindObjectsByType") => nameof(NoGlassCaptures),
             _ => null,
@@ -311,7 +684,20 @@ public sealed class RenderBudgetDispatchTests
         Type? nested = (call.DeclaringType.Name, call.Name) switch
         {
             (nameof(IndoorBudgetLease), not "get_Active") => typeof(IndoorBudgetLease),
-            (nameof(RenderBudgetPatches), "CameraInShop") => typeof(RenderBudgetPatches),
+            (nameof(RenderBudgetPatches), "CameraInShop" or "PositionInShop") =>
+                typeof(RenderBudgetPatches),
+            (nameof(WorldRenderScope), "AddStreetGroup" or "IsWorldCamera" or "Restore") =>
+                typeof(WorldRenderScope),
+            (
+                nameof(LocalLightBudget),
+                "PreviousHigh"
+                    or "SelectedSpot"
+                    or "ReadTier"
+                    or "ClearLowSetTiers"
+                    or "CountActiveTiles"
+                    or "TrimOverflowFresh"
+                    or "KeepTiles"
+            ) => typeof(LocalLightBudget),
             _ => null,
         };
         return nested is null
@@ -413,7 +799,79 @@ public sealed class RenderBudgetDispatchTests
         FindObjectsSortMode __
     ) => [];
 
-    private static Vector3 CameraPosition(Transform _) => s_cameraPosition;
+    private static Transform? ResolveTransform(Component component) =>
+        s_lightTransforms is not null
+        && component is not null
+        && s_lightTransforms.TryGetValue(component, out Transform? transform)
+            ? transform
+            : null;
+
+    private static Vector3 ResolvePosition(Transform transform) =>
+        s_lightPositions is not null
+        && transform is not null
+        && s_lightPositions.TryGetValue(transform, out Vector3 position)
+            ? position
+            : s_cameraPosition;
+
+    private static Transform? WorldTransform(GameObject _) => s_worldTransform;
+
+    private static Transform? FindChildTransform(Transform _, string name) =>
+        name switch
+        {
+            "world_street" => s_streetTransform,
+            "StreetBuildings" => s_buildingsTransform,
+            _ => null,
+        };
+
+    private static MeshRenderer[] GetGroupRenderers(Component component) =>
+        ReferenceEquals(component, s_streetTransform) ? s_streetRenderers ?? []
+        : ReferenceEquals(component, s_buildingsTransform) ? s_buildingRenderers ?? []
+        : [];
+
+    private static string WorldObjectName(UnityEngine.Object _) => "World";
+
+    private static UnityEngine.SceneManagement.Scene LookupScene(string name)
+    {
+        s_requestedScene = name;
+        return default;
+    }
+
+    private static bool SceneIsValid(ref UnityEngine.SceneManagement.Scene _) =>
+        string.Equals(s_requestedScene, "Shop", StringComparison.Ordinal);
+
+    private static bool SceneIsLoaded(ref UnityEngine.SceneManagement.Scene _) =>
+        string.Equals(s_requestedScene, "Shop", StringComparison.Ordinal);
+
+    private static void PopulateSceneRoots(
+        ref UnityEngine.SceneManagement.Scene _,
+        List<GameObject> roots
+    ) => roots.Add(FakeUnityObject.CreateLive<GameObject>());
+
+    private static CameraType GameCameraType(Camera _) => CameraType.Game;
+
+    private static RenderTexture? CameraTargetTexture(Camera _) => s_targetTexture;
+
+    private static InspectMode? ActiveInspectMode() => s_inspectMode;
+
+    private static LightType SpotLightType(Light _) => LightType.Spot;
+
+    private static bool TryGetLightData(Component component, out UniversalAdditionalLightData data)
+    {
+        if (
+            s_lightData is not null
+            && component is Light light
+            && s_lightData.TryGetValue(light, out UniversalAdditionalLightData? found)
+        )
+        {
+            data = found;
+            return true;
+        }
+
+        data = null!;
+        return false;
+    }
+
+    private static int HighShadowTier(UniversalAdditionalLightData _) => 2;
 
     private static float FallbackShadowDistance() => 18f;
 
