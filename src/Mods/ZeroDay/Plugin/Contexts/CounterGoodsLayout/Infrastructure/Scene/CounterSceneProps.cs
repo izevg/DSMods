@@ -18,6 +18,8 @@ internal static partial class CounterSceneReader
 
     private static readonly Stack<Transform> WalkStack = new(64);
 
+    private static readonly Stack<Transform> RackStockStack = new(32);
+
     private static readonly List<Collider> ColliderScratch = new(8);
 
     private static readonly Dictionary<Transform, CounterPropObstacle> MergedObstacles = new(32);
@@ -61,7 +63,18 @@ internal static partial class CounterSceneReader
             if (current == root ? includeRoot : !IsSurfacePart(current.name))
             {
                 string label = ResolvePropLabel(current, root);
-                CollectTransformComponents(cache, inputs, current, label, expandedTabletop);
+                CollectTransformComponents(
+                    cache,
+                    inputs,
+                    current,
+                    current,
+                    label,
+                    expandedTabletop
+                );
+                if (current != root && current.TryGetComponent<ShelfSlot>(out ShelfSlot slot))
+                {
+                    CollectRackSlotMerchandise(cache, inputs, current, slot, expandedTabletop);
+                }
             }
 
             for (int i = current.childCount - 1; i >= 0; i--)
@@ -87,9 +100,46 @@ internal static partial class CounterSceneReader
         return current.name;
     }
 
+    private static void CollectRackSlotMerchandise(
+        SurfaceCache cache,
+        SurfaceInputs inputs,
+        Transform slotTransform,
+        ShelfSlot slot,
+        CounterZoneBounds expandedTabletop
+    )
+    {
+        string label = $"RackStock/{slotTransform.name}";
+        RackStockStack.Clear();
+        for (int i = slotTransform.childCount - 1; i >= 0; i--)
+        {
+            RackStockStack.Push(slotTransform.GetChild(i));
+        }
+
+        if (slot.ownStock != null && !slot.ownStock.IsChildOf(slotTransform))
+        {
+            RackStockStack.Push(slot.ownStock);
+        }
+
+        while (RackStockStack.Count > 0)
+        {
+            Transform item = RackStockStack.Pop();
+            if (!item.gameObject.activeInHierarchy || item.TryGetComponent<CounterItem>(out _))
+            {
+                continue;
+            }
+
+            CollectTransformComponents(cache, inputs, slotTransform, item, label, expandedTabletop);
+            for (int i = item.childCount - 1; i >= 0; i--)
+            {
+                RackStockStack.Push(item.GetChild(i));
+            }
+        }
+    }
+
     private static void CollectTransformComponents(
         SurfaceCache cache,
         SurfaceInputs inputs,
+        Transform obstacleOwner,
         Transform current,
         string label,
         CounterZoneBounds expandedTabletop
@@ -115,7 +165,7 @@ internal static partial class CounterSceneReader
                         null
                     );
                     CounterBox3D box = ProjectProp(cache, inputs, renderer, input);
-                    TryRecordObstacle(current, label, box, expandedTabletop);
+                    TryRecordObstacle(obstacleOwner, label, box, expandedTabletop);
                 }
             }
         }
@@ -151,7 +201,7 @@ internal static partial class CounterSceneReader
                 _ => new(collider.bounds, default, true, null),
             };
             CounterBox3D projected = ProjectProp(cache, inputs, collider, input);
-            TryRecordObstacle(current, label, projected, expandedTabletop);
+            TryRecordObstacle(obstacleOwner, label, projected, expandedTabletop);
         }
     }
 

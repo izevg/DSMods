@@ -399,6 +399,101 @@ internal static class WidenedShippingCounter
             baggingAnchor: baggingAnchor
         );
 
+    internal static CounterSurface V011Surface(
+        bool includeSneezeGuard = true,
+        (float X, float Y)? goodsAnchor = null,
+        (float X, float Y)? baggingAnchor = null,
+        CounterPropObstacle[]? extraObstacles = null
+    )
+    {
+        var obstacles = new System.Collections.Generic.List<CounterPropObstacle>(
+            Props.Length + (extraObstacles?.Length ?? 0)
+        );
+        foreach (CounterPropObstacle prop in Props)
+        {
+            if (
+                !includeSneezeGuard
+                && prop.Name.Contains("SneezeGuard", System.StringComparison.Ordinal)
+            )
+            {
+                continue;
+            }
+
+            float deltaRight = DeltaFromV010InRegisterRight(prop.Name);
+            obstacles.Add(
+                new CounterPropObstacle(
+                    prop.Name,
+                    prop.MinX + deltaRight,
+                    prop.MaxX + deltaRight,
+                    prop.MinY,
+                    prop.MaxY,
+                    prop.MinUp,
+                    prop.MaxUp
+                )
+            );
+        }
+
+        if (extraObstacles is not null)
+        {
+            obstacles.AddRange(extraObstacles);
+        }
+
+        return new CounterSurface(
+            new CounterZoneBounds(-0.98010821f, 0.98010821f, -0.309708744f, 0.2897078f),
+            obstacles,
+            goodsAnchor: goodsAnchor,
+            baggingAnchor: baggingAnchor
+        );
+    }
+
+    private static float DeltaFromV010InRegisterRight(string name)
+    {
+        // In Register.Right coordinates (+X = printer/rack, -X = PC/POS):
+        // v0.1.0 had Printer at +0.120 and POS/Scanner at -0.120; v0.1.1 places
+        // Rack & Printer at +0.160 and PC/CardTerminal/POS/Scanner at -0.145.
+        if (name.Contains("Rack", System.StringComparison.Ordinal))
+        {
+            return 0.160f;
+        }
+
+        if (
+            name.Contains("Printer", System.StringComparison.Ordinal)
+            || name.StartsWith("cab_prn", System.StringComparison.Ordinal)
+        )
+        {
+            return 0.040f;
+        }
+
+        if (
+            name.Contains("Monitor", System.StringComparison.Ordinal)
+            || name.Contains("Keyboard", System.StringComparison.Ordinal)
+            || name.Contains("Keycaps", System.StringComparison.Ordinal)
+            || name.Contains("Mouse", System.StringComparison.Ordinal)
+            || name.Contains("CardTerminal", System.StringComparison.Ordinal)
+            || name.Contains("Card_Screen", System.StringComparison.Ordinal)
+            || name.StartsWith("cab_kb", System.StringComparison.Ordinal)
+            || name.StartsWith("cab_mon", System.StringComparison.Ordinal)
+            || name.StartsWith("cab_mouse", System.StringComparison.Ordinal)
+            || name.StartsWith("cab_card", System.StringComparison.Ordinal)
+            || string.Equals(name, "tape_mon", System.StringComparison.Ordinal)
+        )
+        {
+            return -0.145f;
+        }
+
+        if (
+            name.Contains("POS", System.StringComparison.Ordinal)
+            || name.Contains("Scanner", System.StringComparison.Ordinal)
+            || name.StartsWith("cab_pos", System.StringComparison.Ordinal)
+            || name.StartsWith("cab_scan", System.StringComparison.Ordinal)
+        )
+        {
+            return -0.025f;
+        }
+
+        return 0f;
+    }
+
     internal static CounterItemSpec[] MixedBasket() =>
         [
             new(0, CounterItemKind.UprightBox, 0.220000118f, 0.180000186f, 0.320000142f), // Figure
