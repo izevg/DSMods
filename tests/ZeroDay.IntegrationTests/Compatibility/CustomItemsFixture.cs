@@ -8,7 +8,9 @@ using System.Text.Json;
 using BepInEx;
 using DojinshiShop.ModsBase.Runtime.Patching;
 using DojinshiShop.ZeroDay.Contexts.ProtonPerf;
+using DojinshiShop.ZeroDay.Contexts.VisualRendering;
 using HarmonyLib;
+using Hshop;
 using Hshop.UI.Depth;
 using Mono.Cecil;
 using Xunit;
@@ -22,6 +24,11 @@ internal static class CustomItemsFixture
         "Refresh",
         [typeof(bool)]
     );
+    internal static readonly MethodInfo SetLook = AccessTools.DeclaredMethod(
+        typeof(Product),
+        nameof(Product.SetLook),
+        [typeof(int), typeof(bool), typeof(bool)]
+    );
 
     [SuppressMessage(
         "Performance",
@@ -33,7 +40,7 @@ internal static class CustomItemsFixture
         string Method,
         string ProviderType,
         string Prefix,
-        string Postfix
+        string? Postfix
     );
 
     [SuppressMessage(
@@ -50,7 +57,8 @@ internal static class CustomItemsFixture
         string TargetBuild,
         Guid ShippingDepthUiMvid,
         int SyntheticScreen,
-        Target Overlap
+        Target Overlap,
+        Target LookOverlap
     );
 
     internal static Contract ReadLock()
@@ -121,12 +129,47 @@ internal static class CustomItemsFixture
         );
     }
 
+    internal static PatchLease InstallSetLook(Action? activate = null)
+    {
+        var module = new VisualRenderingModule();
+        PatchPlan original = module.CreatePatchPlan();
+        var selected = new PatchPlan(original.BindAdmission);
+        PatchPlan.PatchTarget target = Assert.Single(
+            original.Capture(),
+            item => item.Original.Equals(SetLook)
+        );
+        selected.Patch(
+            target.Original,
+            target.Prefix,
+            target.Postfix,
+            target.Transpiler,
+            target.Finalizer
+        );
+        return PatchInstaller.Install(
+            PatchInstaller.GetOwner(ZeroDayPlugin.Guid, module.Id),
+            selected,
+            _ => activate?.Invoke()
+        );
+    }
+
     internal static MethodInfo CheckedCallback(Type provider, string name, Type returnType)
     {
         MethodInfo callback = AccessTools.DeclaredMethod(provider, name);
         Assert.True(callback.IsStatic);
         Assert.Equal(returnType, callback.ReturnType);
         Assert.Equal(typeof(DepthPcScreen), Assert.Single(callback.GetParameters()).ParameterType);
+        return callback;
+    }
+
+    internal static MethodInfo CheckedLookCallback(Type provider, string name)
+    {
+        MethodInfo callback = AccessTools.DeclaredMethod(provider, name);
+        Assert.True(callback.IsStatic);
+        Assert.Equal(typeof(void), callback.ReturnType);
+        ParameterInfo[] parameters = callback.GetParameters();
+        Assert.Equal(2, parameters.Length);
+        Assert.Equal(typeof(Product), parameters[0].ParameterType);
+        Assert.Equal(typeof(bool).MakeByRefType(), parameters[1].ParameterType);
         return callback;
     }
 
@@ -147,6 +190,9 @@ internal static class CustomItemsFixture
         );
         Assert.Contains(target.Method, operands);
         Assert.Contains(target.Prefix, operands);
-        Assert.Contains(target.Postfix, operands);
+        if (target.Postfix is not null)
+        {
+            Assert.Contains(target.Postfix, operands);
+        }
     }
 }

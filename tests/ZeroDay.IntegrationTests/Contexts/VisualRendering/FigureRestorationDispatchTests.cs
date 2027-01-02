@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using DojinshiShop.ModsBase.Domain.Sdk;
 using DojinshiShop.ModsBase.Runtime.Patching;
@@ -12,6 +14,7 @@ using HarmonyLib;
 using Hshop;
 using Hshop.Build;
 using Hshop.Game;
+using UnityEngine;
 using Xunit;
 
 namespace DojinshiShop.ZeroDay.IntegrationTests;
@@ -155,5 +158,164 @@ public sealed class FigureRestorationDispatchTests
             FigureRuntime.UseRuntimeForTest(null);
             FigureRuntime.Reset();
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ProductSetLookBareStickerSuppressionComposesInsideFigureRestorationBracket(
+        bool foreignFirst
+    )
+    {
+        using var scene = new CounterRuntimeHarness();
+        using var runtime = new DummyLodRuntime();
+        using var mutationSeam = InstallMutationSeam();
+        using var compilation = new ManagedPatchCompilation(CustomItemsFixture.SetLook);
+        using var bodySeam = InstallSetLookBodySeam();
+        bool observedSticker = true;
+        bool observedMutation = false;
+        s_bareIds = ["custom.bare.item"];
+        s_onSetLookBody = (product, withSticker) =>
+        {
+            observedSticker = withSticker;
+            observedMutation = IsMutating(product);
+        };
+        try
+        {
+            FigureRuntime.UseRuntimeForTest(runtime);
+            using var foreign = new ExactPatchScope("doujinshop.customitems");
+            if (foreignFirst)
+            {
+                PatchBareSuppression(foreign);
+            }
+
+            using PatchLease local = CustomItemsFixture.InstallSetLook();
+            if (!foreignFirst)
+            {
+                PatchBareSuppression(foreign);
+            }
+
+            var invoke = compilation.GetWrapper<Action<Product, int, bool, bool>>();
+            Product bare = CreateProduct(scene, "custom.bare.item");
+            Product regular = CreateProduct(scene, "custom.regular.item");
+
+            invoke(bare, 0, false, true);
+            Assert.False(observedSticker);
+            Assert.True(observedMutation);
+            Assert.False(IsMutating(bare));
+
+            invoke(regular, 0, false, true);
+            Assert.True(observedSticker);
+            Assert.True(observedMutation);
+            Assert.False(IsMutating(regular));
+
+            local.Dispose();
+            compilation.GetWrapper<Action<Product, int, bool, bool>>()(bare, 0, false, true);
+            Assert.False(observedSticker);
+            Assert.False(observedMutation);
+
+            using PatchLease reinstalled = CustomItemsFixture.InstallSetLook();
+            compilation.GetWrapper<Action<Product, int, bool, bool>>()(bare, 0, false, true);
+            Assert.False(observedSticker);
+            Assert.True(observedMutation);
+            Assert.False(IsMutating(bare));
+        }
+        finally
+        {
+            s_bareIds = null;
+            s_onSetLookBody = null;
+            FigureRuntime.UseRuntimeForTest(null);
+            FigureRuntime.Reset();
+        }
+    }
+
+    private static ExactPatchScope InstallMutationSeam()
+    {
+        var seams = new ExactPatchScope("tests.visual-rendering.mutation-seam");
+        seams.Patch(
+            AccessTools.DeclaredMethod(typeof(FigureRuntime), nameof(FigureRuntime.BeginMutation)),
+            transpiler: new HarmonyMethod(
+                typeof(CounterRuntimeHarness),
+                nameof(CounterRuntimeHarness.ReplaceUnityCalls)
+            )
+        );
+        return seams;
+    }
+
+    private static ExactPatchScope InstallSetLookBodySeam()
+    {
+        var seams = new ExactPatchScope("tests.visual-rendering.setlook-body");
+        seams.Patch(
+            CustomItemsFixture.SetLook,
+            transpiler: new HarmonyMethod(
+                typeof(FigureRestorationDispatchTests),
+                nameof(ReplaceSetLookBody)
+            )
+            {
+                priority = Priority.Last,
+            }
+        );
+        return seams;
+    }
+
+    private static IEnumerable<CodeInstruction> ReplaceSetLookBody(
+        IEnumerable<CodeInstruction> _
+    ) =>
+        [
+            new(OpCodes.Ldarg_0),
+            new(OpCodes.Ldarg_3),
+            new(
+                OpCodes.Call,
+                AccessTools.DeclaredMethod(
+                    typeof(FigureRestorationDispatchTests),
+                    nameof(RecordSetLookBody)
+                )
+            ),
+            new(OpCodes.Ret),
+        ];
+
+    private static void PatchBareSuppression(ExactPatchScope scope) =>
+        scope.Patch(
+            CustomItemsFixture.SetLook,
+            prefix: new HarmonyMethod(
+                typeof(FigureRestorationDispatchTests),
+                nameof(SuppressBareSticker)
+            )
+        );
+
+    private static HashSet<string>? s_bareIds;
+    private static Action<Product, bool>? s_onSetLookBody;
+
+    private static void SuppressBareSticker(Product __instance, ref bool withSticker)
+    {
+        if (
+            withSticker
+            && __instance.data != null
+            && s_bareIds?.Contains(__instance.data.id) == true
+        )
+        {
+            withSticker = false;
+        }
+    }
+
+    private static void RecordSetLookBody(Product instance, bool withSticker) =>
+        s_onSetLookBody?.Invoke(instance, withSticker);
+
+    private static Product CreateProduct(CounterRuntimeHarness scene, string id)
+    {
+        (GameObject go, _) = scene.CreateGameObject();
+        Product product = scene.AddComponent<Product>(go);
+        var data = FakeUnityObject.CreateLive<ProductData>();
+        data.id = id;
+        product.data = data;
+        return product;
+    }
+
+    private static bool IsMutating(Product product)
+    {
+        var mutations =
+            (Dictionary<Product, int>)
+                AccessTools.DeclaredField(typeof(FigureRuntime), "s_mutations").GetValue(null)!;
+        return mutations.ContainsKey(product);
     }
 }
