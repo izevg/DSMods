@@ -6,6 +6,16 @@ using DojinshiShop.ModsBase.Runtime.Hosting.Sdk.Defaults.Empty;
 
 namespace DojinshiShop.ModsBase.Runtime.Hosting.Sdk.Defaults.World;
 
+/// <summary>
+/// Default fail-closed no-op provider for <see cref="ISaveLifecycle"/> (B06),
+/// <see cref="IModSaveStore"/>, and <see cref="IWorldLifecycle"/>.
+/// </summary>
+/// <remarks>
+/// v0.2.0 Implementation Contract: Replaced by
+/// <c>DojinshiShop.ModsBase.Adapters.Hshop.SaveAdapter</c> (emitting all eight <see cref="SaveStage"/>
+/// phases paired with generation-checked <see cref="IModSaveStore"/> blocks and confirmed slot deletion),
+/// <c>ModSaveStoreAdapter</c>, and <c>WorldLifecycleAdapter</c>.
+/// </remarks>
 internal sealed class PersistenceDefaults : ISaveLifecycle, IModSaveStore, IWorldLifecycle
 {
     private static readonly PersistenceDefaults Instance = new();
@@ -16,6 +26,7 @@ internal sealed class PersistenceDefaults : ISaveLifecycle, IModSaveStore, IWorl
     IEventSource<Change> ISaveLifecycle.Capturing => Unavailable.Events<Change>();
     IEventSource<Change> ISaveLifecycle.Committed => Unavailable.Events<Change>();
     IEventSource<Change> ISaveLifecycle.Loaded => Unavailable.Events<Change>();
+    IEventSource<SavePhase> ISaveLifecycle.Transition => Unavailable.Events<SavePhase>();
 
     IQuery<NamespacedId, SaveBlockData> IModSaveStore.Read =>
         Unavailable.Query<NamespacedId, SaveBlockData>();

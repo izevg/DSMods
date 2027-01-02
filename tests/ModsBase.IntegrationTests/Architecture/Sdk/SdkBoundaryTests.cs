@@ -60,7 +60,12 @@ public sealed class SdkBoundaryTests
             .That()
             .ResideInNamespaceStartingWith(BaseRuntimeSdk)
             .ShouldNot()
-            .HaveDependencyOnAny("Hshop", "DojinshiShop.ZeroDay")
+            .HaveDependencyOnAny(
+                "Hshop",
+                "DojinshiShop.ZeroDay",
+                "UnityEngine.Video",
+                "Unity.RenderPipelines.Universal"
+            )
             .GetResult();
 
         Assert.True(lodResult.IsSuccessful, string.Join(", ", lodResult.FailingTypeNames ?? []));

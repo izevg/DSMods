@@ -8,6 +8,17 @@ using DojinshiShop.ModsBase.Runtime.Hosting.Sdk.Defaults.Empty;
 
 namespace DojinshiShop.ModsBase.Runtime.Hosting.Sdk.Defaults.World;
 
+/// <summary>
+/// Default fail-closed no-op provider for <see cref="ICustomers"/>, <see cref="IStaff"/> (B10),
+/// <see cref="IStaffTraining"/>, and <see cref="IQueues"/>.
+/// </summary>
+/// <remarks>
+/// v0.2.0 Implementation Contract: Replaced by
+/// <c>DojinshiShop.ModsBase.Adapters.Hshop.CustomersAdapter</c>, <c>StaffAdapter</c> (compiled
+/// agent-state field accessors, transactional <see cref="IStaff.Step"/> transitions sharing one
+/// credit journal, and extra-cargo save capture), <c>StaffTrainingAdapter</c>, and
+/// <c>QueuesAdapter</c>.
+/// </remarks>
 internal sealed class PeopleDefaults : ICustomers, IStaff, IStaffTraining, IQueues
 {
     private static readonly PeopleDefaults Instance = new();
@@ -26,6 +37,9 @@ internal sealed class PeopleDefaults : ICustomers, IStaff, IStaffTraining, IQueu
     IDecorators<StaffInput, NamespacedId> IStaff.Assign =>
         Unavailable.Decorators<StaffInput, NamespacedId>();
     IEventSource<Change> IStaff.Hired => Unavailable.Events<Change>();
+    IDecorators<TripStep, TripDecision> IStaff.Step =>
+        Unavailable.Decorators<TripStep, TripDecision>();
+    IEventSource<TripOutcome> IStaff.Settled => Unavailable.Events<TripOutcome>();
 
     IDecorators<SkillInput, int> IStaffTraining.Gain => Unavailable.Decorators<SkillInput, int>();
     IQuery<SkillInput, int> IStaffTraining.Level => Unavailable.Query<SkillInput, int>();

@@ -8,6 +8,16 @@ using DojinshiShop.ModsBase.Runtime.Hosting.Sdk.Defaults.Empty;
 
 namespace DojinshiShop.ModsBase.Runtime.Hosting.Sdk.Defaults.Presentation;
 
+/// <summary>
+/// Default fail-closed no-op provider for <see cref="IScreens"/>, <see cref="IPanels"/> (B05),
+/// <see cref="IPcApps"/>, and <see cref="IGuides"/>.
+/// </summary>
+/// <remarks>
+/// v0.2.0 Implementation Contract: Replaced by
+/// <c>DojinshiShop.ModsBase.Adapters.Hshop.ScreensAdapter</c>, <c>PanelAdapter</c> (mapping stable
+/// <see cref="PanelSlot"/> containers at screen build, constructing typed controls directly, and
+/// detaching mounts on rebuild or lease release), <c>PcAppsAdapter</c>, and <c>GuidesAdapter</c>.
+/// </remarks>
 internal sealed class ScreensDefaults : IScreens, IPanels, IPcApps, IGuides
 {
     private static readonly ScreensDefaults Instance = new();
@@ -22,6 +32,8 @@ internal sealed class ScreensDefaults : IScreens, IPanels, IPcApps, IGuides
     IContentRegistry<PanelSpec> IPanels.Panels => Unavailable.Registry<PanelSpec>();
     ILeaseBroker<Handle, float> IPanels.Scale => Unavailable.Leases<float>();
     IEventSource<Change> IPanels.Rebuilt => Unavailable.Events<Change>();
+    ILeaseBroker<Handle, PanelMount> IPanels.Mount => Unavailable.Leases<PanelMount>();
+    IEventSource<ControlChange> IPanels.Edited => Unavailable.Events<ControlChange>();
 
     IContentRegistry<AppSpec> IPcApps.Apps => Unavailable.Registry<AppSpec>();
     ICommand<NamespacedId> IPcApps.Open => Unavailable.Command<NamespacedId>();

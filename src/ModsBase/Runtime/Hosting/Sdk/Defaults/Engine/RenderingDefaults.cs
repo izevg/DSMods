@@ -7,6 +7,16 @@ using DojinshiShop.ModsBase.Runtime.Hosting.Sdk.Defaults.Empty;
 
 namespace DojinshiShop.ModsBase.Runtime.Hosting.Sdk.Defaults.Engine;
 
+/// <summary>
+/// Default fail-closed no-op provider for <see cref="IRenderBudgets"/>, <see cref="ILighting"/> (B18),
+/// <see cref="IVisibility"/>, and <see cref="IMeshAssets"/>.
+/// </summary>
+/// <remarks>
+/// v0.2.0 Implementation Contract: Replaced by
+/// <c>DojinshiShop.ModsBase.Adapters.Hshop.RenderBudgetsAdapter</c>, <c>LightingAdapter</c> (indexing
+/// tube/neon/sign handles, managing scoped photometry, emission, and grading leases without touching
+/// shadow tiers), <c>VisibilityAdapter</c>, and <c>MeshAssetsAdapter</c>.
+/// </remarks>
 internal sealed class RenderingDefaults : IRenderBudgets, ILighting, IVisibility, IMeshAssets
 {
     private static readonly RenderingDefaults Instance = new();
@@ -23,6 +33,8 @@ internal sealed class RenderingDefaults : IRenderBudgets, ILighting, IVisibility
     IDecorators<LightInput, int> ILighting.Tier => Unavailable.Decorators<LightInput, int>();
     IQuery<Handle, int> ILighting.Cost => Unavailable.Query<Handle, int>();
     ILeaseBroker<Handle, bool> ILighting.Shadows => Unavailable.Leases<bool>();
+    IQuery<WorldKey, LightZones> ILighting.Zones => Unavailable.Query<WorldKey, LightZones>();
+    ILeaseBroker<Handle, ZoneGrade> ILighting.Grade => Unavailable.Leases<ZoneGrade>();
 
     IQuery<Handle, PortalView> IVisibility.Portals => Unavailable.Query<Handle, PortalView>();
     IDecorators<VisibilityInput, bool> IVisibility.Visible =>

@@ -6,6 +6,16 @@ using DojinshiShop.ModsBase.Runtime.Hosting.Sdk.Defaults.Empty;
 
 namespace DojinshiShop.ModsBase.Runtime.Hosting.Sdk.Defaults.Extras;
 
+/// <summary>
+/// Default fail-closed no-op provider for <see cref="IModAchievements"/>, <see cref="IGameFacts"/>,
+/// and <see cref="ISteamStatus"/>.
+/// </summary>
+/// <remarks>
+/// v0.2.0 Implementation Contract: Replaced by
+/// <c>DojinshiShop.ModsBase.Adapters.Hshop.ModAchievementsAdapter</c>, <c>GameFactsAdapter</c>, and
+/// <c>SteamStatusAdapter</c> keeping mod milestones scoped to <see cref="Domain.Sdk.World.IModSaveStore"/>
+/// and failing closed when Steam is unavailable.
+/// </remarks>
 internal sealed class AchievementsDefaults : IModAchievements, IGameFacts, ISteamStatus
 {
     private static readonly AchievementsDefaults Instance = new();
