@@ -1,13 +1,33 @@
 """Build and validate deterministic archives and publish a complete asset set."""
 
+from datetime import datetime, timezone
 from hashlib import sha256
-from pathlib import PurePosixPath
+import os
+from pathlib import Path, PurePosixPath
+import re
 import stat
+import subprocess
 import zipfile
 
 from descriptors import safe_parts
 
-TIMESTAMP = (1980, 1, 1, 0, 0, 0)
+ZIP_MIN_EPOCH = int(datetime(1980, 1, 1, tzinfo=timezone.utc).timestamp())
+ZIP_MAX_EPOCH = int(datetime(2107, 12, 31, 23, 59, 58, tzinfo=timezone.utc).timestamp())
+
+
+def zip_timestamp(source_root=None):
+    """Return a reproducible UTC ZIP timestamp for the checked-out release."""
+    configured = os.environ.get("SOURCE_DATE_EPOCH")
+    if configured is None:
+        root = source_root if source_root is not None else Path(__file__).resolve().parents[2]
+        configured = subprocess.check_output(["git", "log", "-1", "--format=%ct"], cwd=root, text=True).strip()
+    if not re.fullmatch(r"-?[0-9]+", configured):
+        raise ValueError("SOURCE_DATE_EPOCH must be an integer Unix timestamp")
+    epoch = int(configured)
+    if not ZIP_MIN_EPOCH <= epoch <= ZIP_MAX_EPOCH:
+        raise ValueError("ZIP timestamp is outside the 1980-2107 UTC range")
+    utc = datetime.fromtimestamp(epoch, timezone.utc)
+    return utc.year, utc.month, utc.day, utc.hour, utc.minute, utc.second & ~1
 
 
 def digest(data):
@@ -58,11 +78,13 @@ def read_zip(path):
         return {entry.filename: archive.read(entry) for entry in entries}
 
 
-def write_zip(path, entries):
+def write_zip(path, entries, timestamp=None):
+    if timestamp is None:
+        timestamp = zip_timestamp()
     validate_paths(entries)
     with zipfile.ZipFile(path, "x", allowZip64=False) as archive:
         for name, data in sorted(entries.items()):
-            info = zipfile.ZipInfo(name, TIMESTAMP)
+            info = zipfile.ZipInfo(name, timestamp)
             info.create_system = 3
             info.external_attr = (stat.S_IFREG | 0o644) << 16
             archive.writestr(info, data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
